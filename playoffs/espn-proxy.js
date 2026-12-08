@@ -3,6 +3,8 @@
 // server.js (local) or netlify/functions/espn.mjs (deployed).
 // Only ESPN's league endpoint can be reached: this is not an open proxy.
 
+const S2_PATTERN = /^[A-Za-z0-9%+/=_.\-]{1,2000}$/;
+const SWID_PATTERN = /^\{?[A-Za-z0-9-]{1,64}\}?$/;
 const VIEWS = ['mTeam', 'mMatchupScore', 'mSettings', 'mStatus'];
 
 function clean(value, pattern) {
@@ -17,8 +19,8 @@ export async function fetchLeague({ leagueId, season, espnS2, swid } = {}) {
   if (!year) return { status: 400, body: { error: 'Enter a four-digit season, like 2026.' } };
 
   // Cookie values may only hold characters ESPN actually uses (no ; or line breaks).
-  const s2 = clean(espnS2, /^[A-Za-z0-9%+/=_.\-]{1,2000}$/);
-  const sw = clean(swid, /^\{?[A-Za-z0-9-]{1,64}\}?$/);
+  const s2 = clean(pasted(espnS2, 'espn_s2'), S2_PATTERN);
+  const sw = clean(pasted(swid, 'SWID'), SWID_PATTERN);
   const headers = { Accept: 'application/json', 'User-Agent': 'playoff-picture/1.0' };
   if (s2 && sw) headers.Cookie = `espn_s2=${s2}; SWID=${sw.startsWith('{') ? sw : `{${sw}}`}`;
 
@@ -50,18 +52,47 @@ export async function fetchLeague({ leagueId, season, espnS2, swid } = {}) {
   return { status: 200, body: await res.json() };
 }
 
+/** Tidy a value pasted into a setting: spaces, quotes, a leading "name=". */
+function pasted(value, name) {
+  let v = String(value ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
+  const prefix = new RegExp(`^${name}\\s*=\\s*`, 'i');
+  v = v.replace(prefix, '').replace(/;$/, '').trim();
+  return v;
+}
+
+/** The site's settings, read from environment variables, tidied up. */
+function siteSettings(env) {
+  return {
+    leagueId: clean(pasted(env.ESPN_LEAGUE_ID, 'leagueId'), /^\d{1,15}$/),
+    season: clean(pasted(env.ESPN_SEASON, 'seasonId'), /^\d{4}$/),
+    s2: pasted(env.ESPN_S2, 'espn_s2'),
+    swid: pasted(env.ESPN_SWID, 'SWID'),
+  };
+}
+
 /**
  * The league this site is set up to open automatically, from environment
  * variables (ESPN_LEAGUE_ID, ESPN_SEASON, ESPN_S2, ESPN_SWID). The cookies are
  * never returned, only whether they are set.
  */
 export function hostedLeague(env = process.env) {
-  const leagueId = clean(env.ESPN_LEAGUE_ID, /^\d{1,15}$/);
-  if (!leagueId) return null;
+  const c = siteSettings(env);
+  if (!c.leagueId) return null;
+  return { leagueId: c.leagueId, season: c.season || null, private: Boolean(c.s2 && c.swid) };
+}
+
+/**
+ * For the site owner: which settings the server can see and whether they look
+ * right. Never includes the values themselves.
+ */
+export function setupCheck(env = process.env) {
+  const c = siteSettings(env);
+  const state = (raw, ok) => (!String(raw ?? '').trim() ? 'missing' : ok ? 'ok' : 'not in the expected format');
   return {
-    leagueId,
-    season: clean(env.ESPN_SEASON, /^\d{4}$/) || null,
-    private: Boolean(env.ESPN_S2 && env.ESPN_SWID),
+    ESPN_LEAGUE_ID: state(env.ESPN_LEAGUE_ID, !!c.leagueId),
+    ESPN_S2: state(env.ESPN_S2, S2_PATTERN.test(c.s2)),
+    ESPN_SWID: state(env.ESPN_SWID, SWID_PATTERN.test(c.swid)),
+    ESPN_SEASON: String(env.ESPN_SEASON ?? '').trim() ? state(env.ESPN_SEASON, !!c.season) : 'not set (uses the current season)',
   };
 }
 
@@ -74,11 +105,11 @@ export async function fetchForVisitor(body = {}, env = process.env) {
   const req = { ...body };
   const ownCookies = String(req.espnS2 || '').trim() && String(req.swid || '').trim();
   const useSite = !ownCookies && hosted?.private && String(req.leagueId ?? '').trim() === hosted.leagueId;
-  if (useSite) { req.espnS2 = env.ESPN_S2; req.swid = env.ESPN_SWID; }
+  if (useSite) { const c = siteSettings(env); req.espnS2 = c.s2; req.swid = c.swid; }
   const out = await fetchLeague(req);
   if (useSite && out.status === 401) {
     out.body = {
-      error: "The site's saved ESPN login stopped working. The site owner needs to copy espn_s2 and SWID again and update them in Netlify.",
+      error: "The site's saved ESPN login didn't work. The site owner needs to copy espn_s2 and SWID again, update them in Netlify, and redeploy.",
     };
   }
   return out;

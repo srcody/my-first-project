@@ -554,9 +554,26 @@ async function hostedLeague() {
   }
 }
 
+/** For the site owner: /?setup shows which Netlify settings the server sees. */
+async function showSetup() {
+  showConnect();
+  const card = document.querySelector('.connect-card');
+  let info;
+  try { info = await (await fetch('/api/config?check', { cache: 'no-store' })).json(); }
+  catch { card.innerHTML = '<h1>Setup check</h1><p class="error">Couldn\'t reach the site\'s server functions. Check the latest deploy in Netlify.</p>'; return; }
+  const rows = Object.entries(info.setup || {}).map(([k, v]) =>
+    `<tr><td><code>${esc(k)}</code></td><td>${v === 'ok' ? '<span class="badge good"><span class="ic">✓</span>ok</span>' : v === 'missing' || v.startsWith('not in') ? `<span class="badge bad"><span class="ic">✕</span>${esc(v)}</span>` : `<span class="muted">${esc(v)}</span>`}</td></tr>`).join('');
+  card.innerHTML = `<h1>Setup check</h1>
+    <p class="lead">What this site's server can see in Netlify's environment variables. Values are never shown.</p>
+    <table class="standings"><tbody>${rows || '<tr><td>No setup information returned. The latest code may not be deployed yet.</td></tr>'}</tbody></table>
+    <p class="hint" style="margin-top:14px">After changing a variable in Netlify, redeploy (Deploys → Trigger deploy → Deploy site), then reload this page.</p>
+    <a class="btn primary" href="/">Open the site</a>`;
+}
+
 async function start() {
   const params = new URLSearchParams(location.search);
   if (params.has('demo')) { setLeague(demoLeague()); return; }
+  if (params.has('setup')) { showSetup(); return; }
   const saved = loadConn();
   const hosted = await hostedLeague();
   state.hosted = hosted;

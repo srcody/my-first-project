@@ -117,3 +117,25 @@ test("site's saved login is used only for its own league", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test('setup check and pasted values', async () => {
+  const { setupCheck, hostedLeague, fetchForVisitor } = await import('../espn-proxy.js');
+  assert.deepEqual(setupCheck({}), {
+    ESPN_LEAGUE_ID: 'missing', ESPN_S2: 'missing', ESPN_SWID: 'missing', ESPN_SEASON: 'not set (uses the current season)',
+  });
+  const messy = { ESPN_LEAGUE_ID: ' 555 ', ESPN_S2: '"espn_s2=AEabc%2Bdef"', ESPN_SWID: 'SWID={OWN-ER};', ESPN_SEASON: '2026' };
+  const check = setupCheck(messy);
+  assert.equal(check.ESPN_LEAGUE_ID, 'ok');
+  assert.equal(check.ESPN_S2, 'ok');
+  assert.equal(check.ESPN_SWID, 'ok');
+  assert.equal(setupCheck({ ESPN_S2: 'has spaces in it' }).ESPN_S2, 'not in the expected format');
+  assert.ok(!JSON.stringify(check).includes('AEabc'));
+  assert.equal(hostedLeague(messy).private, true);
+  const realFetch = globalThis.fetch;
+  let cookie;
+  globalThis.fetch = async (url, opts) => { cookie = opts.headers.Cookie; return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+  try {
+    await fetchForVisitor({ leagueId: '555', season: '2026' }, messy);
+    assert.equal(cookie, 'espn_s2=AEabc%2Bdef; SWID={OWN-ER}');
+  } finally { globalThis.fetch = realFetch; }
+});

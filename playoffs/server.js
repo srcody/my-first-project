@@ -6,7 +6,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchForVisitor, hostedLeague } from './espn-proxy.js';
+import { fetchForVisitor, hostedLeague, setupCheck } from './espn-proxy.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
@@ -23,7 +23,9 @@ function send(res, status, body, type = 'application/json') {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/api/config') return send(res, 200, hostedLeague() || {});
+  if (url.pathname === '/api/config') {
+    return send(res, 200, url.searchParams.has('check') ? { ...(hostedLeague() || {}), setup: setupCheck() } : hostedLeague() || {});
+  }
   if (url.pathname === '/api/espn') {
     if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' });
     let raw = '';
