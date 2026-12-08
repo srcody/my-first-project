@@ -15,6 +15,7 @@ const state = {
   selected: null,     // team index shown in the panel
   matrixMode: 'sim',
   conn: null,         // { leagueId, season, espnS2, swid }
+  hosted: null,       // league the site opens for everyone, if set up
 };
 
 // ---------- helpers ----------
@@ -398,15 +399,18 @@ function renderChain() {
 
 // ---------- events ----------
 function showConnect(err) {
+  $('loading').hidden = true;
   $('connect').hidden = false; $('dash').hidden = true; $('actions').hidden = true;
   $('leagueName').textContent = 'for ESPN fantasy football';
   const c = loadConn();
   $('seasonInput').value = c?.season || defaultSeason();
   if (c?.leagueId) $('leagueInput').value = c.leagueId;
   if (c?.espnS2) { $('s2Input').value = c.espnS2; $('swidInput').value = c.swid || ''; $('privateBox').open = true; }
+  $('hostedBtn').hidden = !state.hosted;
   if (err) { $('connectError').textContent = err.message; $('connectError').hidden = false; if (err.private) $('privateBox').open = true; }
 }
 function showDash() {
+  $('loading').hidden = true;
   $('connect').hidden = true; $('dash').hidden = false; $('actions').hidden = false;
   $('syncBtn').hidden = !!state.league.demo;
 }
@@ -431,6 +435,14 @@ $('connectForm').addEventListener('submit', async (e) => {
   }
 });
 
+$('hostedBtn').addEventListener('click', async () => {
+  const h = state.hosted;
+  if (!h) return;
+  localStorage.removeItem(STORE);
+  state.conn = { leagueId: h.leagueId, season: String(h.season || defaultSeason()) };
+  showLoading();
+  try { setLeague(await fetchEspn(state.conn)); } catch (err) { showConnect(err); }
+});
 $('demoBtn').addEventListener('click', () => { state.conn = null; setLeague(demoLeague()); });
 $('changeBtn').addEventListener('click', () => { closePanel(); showConnect(); });
 $('syncBtn').addEventListener('click', async () => {
@@ -526,11 +538,36 @@ document.addEventListener('mouseover', (e) => {
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => renderMatrix());
 
 // ---------- start ----------
-const params = new URLSearchParams(location.search);
-const saved = loadConn();
-if (params.has('demo')) setLeague(demoLeague());
-else if (saved?.leagueId) {
-  state.conn = saved;
-  showConnect();
-  fetchEspn(saved).then((l) => setLeague(l)).catch((err) => showConnect(err));
-} else showConnect();
+function showLoading() {
+  $('loading').hidden = false; $('connect').hidden = true; $('dash').hidden = true; $('actions').hidden = true;
+}
+
+/** The league this site opens for everyone (set by the site owner), if any. */
+async function hostedLeague() {
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    if (!r.ok) return null;
+    const c = await r.json();
+    return c && c.leagueId ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+async function start() {
+  const params = new URLSearchParams(location.search);
+  if (params.has('demo')) { setLeague(demoLeague()); return; }
+  const saved = loadConn();
+  const hosted = await hostedLeague();
+  state.hosted = hosted;
+  // A visitor who picked a different league on this device keeps it; everyone
+  // else gets the site's league, with the login handled by the server.
+  let conn = null;
+  if (saved?.leagueId && (!hosted || saved.leagueId !== hosted.leagueId)) conn = saved;
+  else if (hosted) conn = { leagueId: hosted.leagueId, season: String(hosted.season || defaultSeason()) };
+  if (!conn) { showConnect(); return; }
+  state.conn = conn;
+  showLoading();
+  try { setLeague(await fetchEspn(conn)); } catch (err) { showConnect(err); }
+}
+start();

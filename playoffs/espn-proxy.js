@@ -49,3 +49,37 @@ export async function fetchLeague({ leagueId, season, espnS2, swid } = {}) {
   }
   return { status: 200, body: await res.json() };
 }
+
+/**
+ * The league this site is set up to open automatically, from environment
+ * variables (ESPN_LEAGUE_ID, ESPN_SEASON, ESPN_S2, ESPN_SWID). The cookies are
+ * never returned, only whether they are set.
+ */
+export function hostedLeague(env = process.env) {
+  const leagueId = clean(env.ESPN_LEAGUE_ID, /^\d{1,15}$/);
+  if (!leagueId) return null;
+  return {
+    leagueId,
+    season: clean(env.ESPN_SEASON, /^\d{4}$/) || null,
+    private: Boolean(env.ESPN_S2 && env.ESPN_SWID),
+  };
+}
+
+/**
+ * Fetch a league for a visitor. The site's own ESPN cookies are used only for
+ * the hosted league, so they can't be used to read the owner's other leagues.
+ */
+export async function fetchForVisitor(body = {}, env = process.env) {
+  const hosted = hostedLeague(env);
+  const req = { ...body };
+  const ownCookies = String(req.espnS2 || '').trim() && String(req.swid || '').trim();
+  const useSite = !ownCookies && hosted?.private && String(req.leagueId ?? '').trim() === hosted.leagueId;
+  if (useSite) { req.espnS2 = env.ESPN_S2; req.swid = env.ESPN_SWID; }
+  const out = await fetchLeague(req);
+  if (useSite && out.status === 401) {
+    out.body = {
+      error: "The site's saved ESPN login stopped working. The site owner needs to copy espn_s2 and SWID again and update them in Netlify.",
+    };
+  }
+  return out;
+}

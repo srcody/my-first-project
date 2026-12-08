@@ -86,3 +86,34 @@ test('proxy only builds ESPN league URLs and sanitizes cookies', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("site's saved login is used only for its own league", async () => {
+  const { fetchForVisitor, hostedLeague } = await import('../espn-proxy.js');
+  const env = { ESPN_LEAGUE_ID: '555', ESPN_SEASON: '2026', ESPN_S2: 'SECRETs2', ESPN_SWID: '{OWNER-1}' };
+  const info = hostedLeague(env);
+  assert.deepEqual(info, { leagueId: '555', season: '2026', private: true });
+  assert.ok(!JSON.stringify(info).includes('SECRET'), 'cookies are never exposed');
+  assert.equal(hostedLeague({}), null);
+
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  let status = 200;
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url, cookie: opts.headers.Cookie });
+    return new Response('{}', { status, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await fetchForVisitor({ leagueId: '555', season: '2026' }, env);
+    assert.equal(calls[0].cookie, 'espn_s2=SECRETs2; SWID={OWNER-1}');
+    await fetchForVisitor({ leagueId: '999', season: '2026' }, env);
+    assert.equal(calls[1].cookie, undefined, "owner's cookies are not used for other leagues");
+    await fetchForVisitor({ leagueId: '555', season: '2026', espnS2: 'mine', swid: '{ME}' }, env);
+    assert.equal(calls[2].cookie, 'espn_s2=mine; SWID={ME}', "a visitor's own cookies win");
+    status = 401;
+    const out = await fetchForVisitor({ leagueId: '555', season: '2026' }, env);
+    assert.equal(out.status, 401);
+    assert.match(out.body.error, /saved ESPN login/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
