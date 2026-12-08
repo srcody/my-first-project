@@ -1,5 +1,7 @@
 # Tidecast
 
+> This repo also contains **Playoff Picture**, an ESPN fantasy football playoff calculator. See [`playoffs/README.md`](playoffs/README.md).
+
 A coastal weather app for South Florida, powered by the free [Open-Meteo](https://open-meteo.com/) API (no API key needed). It opens to Hobe Sound, Florida, and you can search for any city.
 
 - Current conditions, a 24-hour forecast and a 7-day forecast

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Playoff Picture</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231757ac'/%3E%3Cpath d='M14 18h12v10h12V18h12M20 46h24M32 28v18' stroke='white' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#1757ac"/><path d="M14 18h12v10h12V18h12M20 46h24M32 28v18" stroke="white" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div>
+        <div class="brand-name">Playoff Picture</div>
+        <div class="brand-sub" id="leagueName">for ESPN fantasy football</div>
+      </div>
+    </div>
+    <nav class="actions" id="actions" hidden>
+      <button type="button" class="btn ghost" id="syncBtn" title="Fetch the latest scores from ESPN">↻ Sync</button>
+      <button type="button" class="btn ghost" id="rulesBtn">Rules</button>
+      <button type="button" class="btn ghost" id="changeBtn">Change league</button>
+    </nav>
+  </header>
+
+  <!-- Connect -->
+  <section class="connect" id="connect" hidden>
+    <div class="card connect-card">
+      <h1>Who's in, who's out, and what has to happen</h1>
+      <p class="lead">Connect your ESPN league to see every way the rest of the regular season can play out, with ESPN's tiebreakers applied to each one.</p>
+      <form id="connectForm" novalidate>
+        <label class="field">
+          <span>League ID or league URL</span>
+          <input id="leagueInput" name="league" inputmode="url" autocomplete="off" placeholder="e.g. 1234567 or https://fantasy.espn.com/football/league?leagueId=…" required>
+        </label>
+        <label class="field narrow">
+          <span>Season</span>
+          <input id="seasonInput" name="season" inputmode="numeric" maxlength="4" required>
+        </label>
+        <details id="privateBox">
+          <summary>Private league? Add your ESPN cookies</summary>
+          <p class="hint">Private leagues need two cookies from a browser where you're signed in to ESPN. On fantasy.espn.com, open developer tools → <b>Application</b> (Chrome) or <b>Storage</b> (Firefox/Safari) → <b>Cookies</b> → <code>https://fantasy.espn.com</code>, then copy the values of <code>espn_s2</code> and <code>SWID</code>.</p>
+          <label class="field"><span>espn_s2</span><input id="s2Input" autocomplete="off" spellcheck="false"></label>
+          <label class="field"><span>SWID</span><input id="swidInput" autocomplete="off" spellcheck="false" placeholder="{XXXXXXXX-XXXX-…}"></label>
+          <label class="check"><input type="checkbox" id="rememberInput" checked> Remember on this device</label>
+          <p class="hint">The cookies are sent only to this app's server, which passes them to ESPN to read your league. With "Remember" on, they're saved in this browser's local storage.</p>
+        </details>
+        <p class="error" id="connectError" role="alert" hidden></p>
+        <div class="row">
+          <button class="btn primary" type="submit" id="connectBtn">Load league</button>
+          <button class="btn ghost" type="button" id="demoBtn">Try the demo league</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Dashboard -->
+  <main class="dash" id="dash" hidden>
+    <div class="banner" id="banner"></div>
+    <div class="progress" id="progress" hidden><div class="bar" id="progressBar"></div></div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Playoff picture</h2>
+        <p class="sub" id="standingsSub"></p>
+      </div>
+      <div class="table-wrap">
+        <table class="standings" id="standings">
+          <thead>
+            <tr>
+              <th class="num" title="Seed if the season ended today">Now</th>
+              <th>Team</th>
+              <th class="num">Record</th>
+              <th class="num">PF</th>
+              <th>Status</th>
+              <th class="odds" title="Simulated from each team's scoring this season">Playoff odds</th>
+              <th class="num" title="Share of all win/loss outcomes of the remaining games in which the team makes the playoffs">Outcomes in</th>
+              <th class="num">Seed range</th>
+              <th>If they win out</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="foot">Click a team for what it needs. <b>Outcomes in</b> counts every win/loss combination of the remaining games; when a points tiebreaker decides a spot, projected points are used, and the team isn't called clinched or eliminated until the points gap can't be closed. <b>Playoff odds</b> simulate the scores too, from each team's scoring this season.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Where each team can finish</h2>
+        <div class="seg" role="group" aria-label="Matrix values">
+          <button type="button" class="on" data-mode="sim">Simulated odds</button>
+          <button type="button" data-mode="out">Share of outcomes</button>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="matrix" id="matrix"></table></div>
+      <div class="legend" id="matrixLegend"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>What if…</h2>
+        <p class="sub">Pick winners to lock results in. Everything above updates to the outcomes that are still possible.</p>
+        <button type="button" class="btn ghost small" id="clearPicks" hidden>Clear picks</button>
+      </div>
+      <div id="schedule" class="schedule"></div>
+    </section>
+
+    <p class="credits">Seeding follows ESPN's published tiebreakers: division winners take the top seeds, then win %, then head-to-head among tied teams (only when they all played each other equally often), points for, division record, points against. League managers can change these. Open <b>Rules</b> to match your league.</p>
+  </main>
+
+  <!-- Team panel -->
+  <aside class="panel" id="panel" hidden aria-live="polite">
+    <button type="button" class="close" id="panelClose" aria-label="Close">×</button>
+    <div id="panelBody"></div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <!-- Rules -->
+  <dialog id="rulesDialog">
+    <form method="dialog" id="rulesForm">
+      <h2>Playoff rules</h2>
+      <p class="hint" id="rulesFrom"></p>
+      <label class="field inline"><span>Playoff teams</span><input type="number" id="ruleTeams" min="1" max="20"></label>
+      <label class="field inline"><span>First-round byes</span><input type="number" id="ruleByes" min="0" max="20"></label>
+      <label class="check"><input type="checkbox" id="ruleDiv"> Division winners get the top seeds</label>
+      <div class="field"><span>Tiebreakers, in order</span><ol class="chain" id="ruleChain"></ol></div>
+      <div class="row end">
+        <button type="button" class="btn ghost" id="rulesReset">Use ESPN's settings</button>
+        <button type="submit" class="btn primary" value="save">Apply</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
