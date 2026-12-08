@@ -1,0 +1,5 @@
+# The site is the Playoff Picture app in playoffs/ (no build step).
+# The /api/espn endpoint is netlify/functions/espn.mjs.
+[build]
+  publish = "playoffs"
+  functions = "netlify/functions"
