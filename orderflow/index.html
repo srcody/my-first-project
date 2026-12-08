@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#00463c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>BTC Orderflow</title>
+<meta name="claude:search" content="A live Bitcoin orderflow reader that streams public trades and the order book from Coinbase or Kraken in the browser. It shows a buyer/seller bias gauge, a price and cumulative volume delta chart, taker aggression by window, resting walls, large prints and plain-English reads. Works like a tape-reading terminal sized for a phone.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a trading desk tool read at a glance on a phone
+   IDEA a transit departure board for the tape: one status band, then rows that update in place
+   PICTURE live 15-minute price line with CVD area beneath, plus a bias gauge across the green band
+   COLOUR deep green #00463c band, white below, lime-white for buyers on green, coral #ff6f59 for sellers/trouble
+   TYPE Inter Tight 700 for price and headings + Inter for everything else
+   LAYOUT phone: band (price, bias), chart, reads, flow, walls, prints; >=900px: chart+flow left, reads+walls+prints right */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1512);--ink:light-dark(#10201c,#e7efec);--mute:light-dark(#5b6b66,#93a7a0);--rule:light-dark(#dfe6e3,#22332e);--panel:light-dark(#f4f8f6,#111f1b);--band:#00463c;--lime:#e6f5c8;--buy:light-dark(#0a7a4f,#4cd39a);--sell:light-dark(#d9432c,#ff6f59);--warn:light-dark(#9a6a00,#f2c14e);--info:light-dark(#22618f,#7fb8e6)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+h1,h2{font-family:"Inter Tight",Inter,system-ui,sans-serif;letter-spacing:-.02em;margin:0}
+.band{background:var(--band);color:#fff;padding:calc(14px + env(safe-area-inset-top,0px)) max(16px,4vw,env(safe-area-inset-right,0px)) 18px max(16px,4vw,env(safe-area-inset-left,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between}
+.pair{font-weight:600;font-size:15px}
+.stat{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--lime)}
+.dot{width:9px;height:9px;border-radius:50%;background:#f2c14e;flex:none}
+.dot.live{background:#7dffb6;animation:pulse 2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.dot.live{animation:none}}
+.price{font:700 clamp(40px,11vw,64px)/1.05 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:6px 0 2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sub{font-size:14px;color:var(--lime);display:flex;flex-wrap:wrap;gap:4px 16px}
+.sub span{white-space:nowrap}
+.gauge{margin-top:16px}
+.glabel{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.glabel b{font:700 20px/1.2 "Inter Tight",Inter,sans-serif}
+.glabel small{font-size:13px;color:var(--lime)}
+.track{position:relative;height:14px;border-radius:7px;margin-top:8px;background:linear-gradient(90deg,#ff6f59 0%,#ffb3a6 35%,#cfd8d4 50%,#b9ecc9 65%,#7dffb6 100%)}
+.knob{position:absolute;top:-5px;width:6px;height:24px;margin-left:-3px;border-radius:3px;background:#fff;box-shadow:0 0 0 2px var(--band);transition:left .4s}
+.ends{display:flex;justify-content:space-between;font-size:13px;color:var(--lime);margin-top:4px}
+.warm{margin-top:10px;font-size:14px;color:#ffe08a}
+main{padding:18px max(16px,4vw) calc(28px + env(safe-area-inset-bottom,0px))}
+.grid{display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.grid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.right{grid-row:span 3}}
+section{border-top:1px solid var(--rule);padding-top:12px}
+h2{font-size:20px;margin-bottom:8px}
+.cap{font-size:13px;color:var(--mute);margin:6px 0 0}
+.fig{position:relative;height:clamp(220px,42vw,320px)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:13px Inter,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:7px 6px;text-align:right;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{font-weight:500;font-size:13px;color:var(--mute)}
+th:first-child,td:first-child{text-align:left}
+.b{color:var(--buy)}.s{color:var(--sell)}
+.empty{color:var(--mute);text-align:left!important}
+.reads{list-style:none;margin:0;padding:0;max-height:430px;overflow-y:auto}
+.reads li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;padding:9px 0 9px 10px;border-bottom:1px solid var(--rule);border-left:3px solid var(--mute)}
+.reads time{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;padding-top:2px}
+.reads p{margin:0;font-size:15px}
+.reads li.bull{border-left-color:var(--buy)}.reads li.bear{border-left-color:var(--sell)}.reads li.warn{border-left-color:var(--warn)}.reads li.info{border-left-color:var(--info)}
+details{margin:0}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.form{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));padding:6px 0 8px}
+label{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+input,select{font:16px Inter,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:9px 10px;min-height:44px;width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--buy);outline-offset:2px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--band);background:var(--band);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--rule)}
+button:active{transform:translateY(1px)}
+.foot{font-size:13px;color:var(--mute);margin-top:18px}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <div class="top">
+    <span class="pair" id="pair">BTC-USD · Coinbase</span>
+    <span class="stat"><span class="dot" id="dot"></span><span id="status">connecting…</span></span>
+  </div>
+  <div class="price" id="price">—</div>
+  <div class="sub"><span id="spread">spread —</span><span id="cvd">CVD —</span><span id="tps">— trades/s</span></div>
+  <div class="gauge">
+    <div class="glabel"><b id="blabel">Waiting for data</b><small id="bscore">bias 0</small></div>
+    <div class="track"><div class="knob" id="knob" style="left:50%"></div></div>
+    <div class="ends"><span>Sellers in control</span><span>Buyers in control</span></div>
+  </div>
+  <div class="warm" id="warm">Reads start after 60 seconds of data.</div>
+</div></header>
+
+<main><div class="wrap grid">
+  <section>
+    <h2>Price and CVD, last 15 minutes</h2>
+    <div class="fig"><svg id="chart" role="img" aria-label="Price line with cumulative volume delta beneath"></svg></div>
+    <p class="cap">Line: last trade price. Shaded area: cumulative volume delta (buy volume minus sell volume) since the page opened.</p>
+  </section>
+
+  <div class="right">
+    <section>
+      <h2>Live reads</h2>
+      <ul class="reads" id="reads"><li class="info"><time>—</time><p>No reads yet. They appear as orderflow events happen.</p></li></ul>
+    </section>
+    <section style="margin-top:18px">
+      <h2>Walls</h2>
+      <div class="scroll"><table><thead><tr><th>Side</th><th>Level</th><th>Size</th><th>Dist</th><th>Age</th></tr></thead><tbody id="walls"></tbody></table></div>
+    </section>
+    <section style="margin-top:18px">
+      <h2 id="lph">Large prints</h2>
+      <div class="scroll"><table><thead><tr><th>Time</th><th>Side</th><th>Size</th><th>Notional</th><th>Avg px</th></tr></thead><tbody id="prints"></tbody></table></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Taker aggression</h2>
+    <div class="scroll"><table><thead><tr><th>Window</th><th>Buy</th><th>Sell</th><th>Delta</th><th>Δ %</th><th>Price</th></tr></thead><tbody id="flow"></tbody></table></div>
+    <p class="cap" id="imb">Book imbalance —</p>
+  </section>
+
+  <section>
+    <details id="settings">
+      <summary>Settings</summary>
+      <div class="form">
+        <label>Exchange<select id="exchange"><option value="coinbase">Coinbase</option><option value="kraken">Kraken</option></select></label>
+        <label>Product<input id="product" autocomplete="off" spellcheck="false"></label>
+        <label>Large print, USD<input id="largeUsd" type="number" inputmode="decimal" min="0" step="10000"></label>
+        <label>Strong ratio<input id="strong" type="number" inputmode="decimal" step="0.05"></label>
+        <label>Move, bps<input id="moveBps" type="number" inputmode="decimal" step="1"></label>
+        <label>Flat, bps<input id="flatBps" type="number" inputmode="decimal" step="1"></label>
+        <label>Imbalance band, bps<input id="imbBand" type="number" inputmode="decimal" step="1"></label>
+        <label>Wall min size<input id="wallMin" type="number" inputmode="decimal" step="1"></label>
+        <label>Wall × median<input id="wallMult" type="number" inputmode="decimal" step="0.5"></label>
+        <label>Wall bucket, $<input id="wallBucket" type="number" inputmode="decimal" step="5"></label>
+      </div>
+      <div class="btns"><button id="apply" type="button">Apply and reconnect</button><button id="reset" type="button" class="ghost">Reset defaults</button></div>
+    </details>
+    <p class="foot">Public market data streamed straight from the exchange to this browser; no account or key. These are heuristics for reading the tape, not trading signals. One exchange shows only part of the market, and resting orders can be spoofed. Keep the page in front: phones pause background tabs, and the stream restarts when you come back.</p>
+  </section>
+</div></main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DEF = {exchange:'coinbase',product:'BTC-USD',largeUsd:250000,minVol:1,strong:.25,moveBps:8,flatBps:3,imbBand:10,imbAlert:.5,wallBand:50,wallBucket:10,wallMin:5,wallMult:6};
+const FIELDS = ['exchange','product','largeUsd','strong','moveBps','flatBps','imbBand','wallMin','wallMult','wallBucket'];
+let cfg = {...DEF};
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('ofcfg') || '{}')); } catch (e) {}
+const HIST = 900;
+const clip = (x, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, x));
+const bps = (a, b) => (!a || !b) ? 0 : (b - a) / a * 1e4;
+const fmtPx = p => p == null ? '—' : '$' + p.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmt0 = p => '$' + Math.round(p).toLocaleString('en-US');
+const hms = ts => new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const now = () => Date.now() / 1000;
+
+// ---- order book
+const book = {bids: new Map(), asks: new Map(), bb: null, ba: null,
+  clear() { this.bids = new Map(); this.asks = new Map(); this.bb = this.ba = null; },
+  set(isBid, p, q) {
+    const m = isBid ? this.bids : this.asks;
+    if (q <= 0) {
+      if (!m.delete(p)) return;
+      if (isBid && p === this.bb) { let b = null; for (const k of m.keys()) if (b === null || k > b) b = k; this.bb = b; }
+      else if (!isBid && p === this.ba) { let b = null; for (const k of m.keys()) if (b === null || k < b) b = k; this.ba = b; }
+    } else {
+      m.set(p, q);
+      if (isBid) { if (this.bb == null || p > this.bb) this.bb = p; }
+      else if (this.ba == null || p < this.ba) this.ba = p;
+    }
+  },
+  truncate(d) {
+    if (this.bids.size > d) { const k = [...this.bids.keys()].sort((a, b) => b - a).slice(d); k.forEach(p => this.bids.delete(p)); }
+    if (this.asks.size > d) { const k = [...this.asks.keys()].sort((a, b) => a - b).slice(d); k.forEach(p => this.asks.delete(p)); }
+  },
+  get mid() { return this.bb == null || this.ba == null ? null : (this.bb + this.ba) / 2; },
+  get spread() { return this.bb == null || this.ba == null ? null : this.ba - this.bb; }
+};
+
+// ---- engine state
+let E;
+function resetEngine() {
+  E = {trades: [], head: 0, samples: [], cvd: 0, last: null, first: null, large: [], reads: [], said: {}, walls: new Map(),
+       agg: null, flip: false, calT: 0, calA: 0, status: 'connecting…', live: false};
+  book.clear();
+}
+resetEngine();
+const base = () => cfg.product.split(/[-/]/)[0];
+
+function onTrade(price, size, feedBuy) {
+  const t = now();
+  let bookSide = null;
+  if (book.ba != null && price >= book.ba) bookSide = true;
+  else if (book.bb != null && price <= book.bb) bookSide = false;
+  if (bookSide != null && feedBuy != null && E.calT < 300) {
+    E.calT++; E.calA += bookSide === feedBuy ? 1 : 0;
+    if (E.calT >= 100) E.flip = E.calA / E.calT < .3;
+  }
+  const buy = bookSide != null ? bookSide : feedBuy != null ? feedBuy !== E.flip : (E.last == null || price >= E.last);
+  E.trades.push([t, price, size, buy]);
+  E.cvd += buy ? size : -size;
+  E.last = price;
+  if (E.first == null) E.first = t;
+  const a = E.agg;
+  if (a && a[2] === buy && t - a[1] < .15) { a[1] = t; a[3] += size; a[4] += size * price; }
+  else { flushAgg(); E.agg = [t, t, buy, size, size * price]; }
+}
+function flushAgg() {
+  const a = E.agg;
+  if (a && a[4] >= cfg.largeUsd) { E.large.unshift([a[0], a[4] / a[3], a[3], a[2]]); E.large.length = Math.min(E.large.length, 10); }
+  E.agg = null;
+}
+function win(secs, t) {
+  const cut = t - secs, w = {buy: 0, sell: 0, n: 0};
+  for (let i = E.trades.length - 1; i >= E.head; i--) {
+    const r = E.trades[i]; if (r[0] < cut) break;
+    w.n++; if (r[3]) w.buy += r[2]; else w.sell += r[2];
+  }
+  w.vol = w.buy + w.sell; w.delta = w.buy - w.sell; w.ratio = w.vol ? w.delta / w.vol : 0;
+  return w;
+}
+function priceAt(ago, t) { const cut = t - ago; for (const s of E.samples) if (s[0] >= cut) return s[1]; return null; }
+const hist = t => E.first ? t - E.first : 0;
+function imbalance() {
+  const mid = book.mid; if (mid == null) return [0, 0, 0];
+  const band = mid * cfg.imbBand / 1e4; let b = 0, a = 0;
+  for (const [p, q] of book.bids) if (p >= mid - band) b += q;
+  for (const [p, q] of book.asks) if (p <= mid + band) a += q;
+  return [(b + a) ? (b - a) / (b + a) : 0, b, a];
+}
+function bias(t) {
+  const w1 = win(60, t), w5 = win(300, t), [imb] = imbalance();
+  return Math.round(100 * (.45 * clip(w1.ratio / .4) + .35 * clip(w5.ratio / .3) + .2 * clip(imb)));
+}
+function say(key, text, tone, cd = 60) {
+  const t = now();
+  if (t - (E.said[key] || 0) < cd) return;
+  E.said[key] = t;
+  E.reads.unshift([t, text, tone]); E.reads.length = Math.min(E.reads.length, 30);
+}
+
+function tick() {
+  const t = now();
+  while (E.head < E.trades.length && E.trades[E.head][0] < t - HIST) E.head++;
+  if (E.head > 5000) { E.trades = E.trades.slice(E.head); E.head = 0; }
+  while (E.samples.length && E.samples[0][0] < t - HIST) E.samples.shift();
+  const px = E.last ?? book.mid; if (px == null) return;
+  E.samples.push([t, px, E.cvd]);
+  if (E.agg && t - E.agg[1] >= .15) flushAgg();
+  scanWalls(t); interpret(t);
+}
+
+function interpret(t) {
+  const c = cfg, h = hist(t), px = E.last, B = base();
+  if (px == null || h < 60) return;
+  const w1 = win(60, t), move = bps(priceAt(60, t), px), r = w1.ratio, pct = Math.abs(r * 100).toFixed(0) + '%';
+  if (w1.vol >= c.minVol) {
+    if (move >= c.moveBps && r >= c.strong) say('trend_up', `Aggressive buyers driving price: +${move.toFixed(0)} bps in 1m with ${pct} net buying. The move is backed by real demand.`, 'bull');
+    else if (move >= c.moveBps && r <= -.05) say('weak_up', `Price up ${move.toFixed(0)} bps but takers are net SELLING (${pct}). Offers are being pulled rather than lifted, so there's less conviction and it may fade.`, 'warn');
+    else if (move <= -c.moveBps && r <= -c.strong) say('trend_dn', `Aggressive sellers driving price: ${move.toFixed(0)} bps in 1m with ${pct} net selling. The drop has real supply behind it.`, 'bear');
+    else if (move <= -c.moveBps && r >= .05) say('weak_dn', `Price down ${Math.abs(move).toFixed(0)} bps even though takers are net BUYING (${pct}). Bids are being pulled. Can snap back once that stops.`, 'warn');
+    else if (Math.abs(move) <= c.flatBps && r <= -c.strong && w1.vol >= 2 * c.minVol) say('absorb_sell', `SELL ABSORPTION near ${fmt0(px)}: ${w1.sell.toFixed(2)} ${B} hit bids in 1m but price held (${move >= 0 ? '+' : ''}${move.toFixed(1)} bps). Passive buyers are defending. Bullish if it keeps holding.`, 'bull', 90);
+    else if (Math.abs(move) <= c.flatBps && r >= c.strong && w1.vol >= 2 * c.minVol) say('absorb_buy', `BUY ABSORPTION near ${fmt0(px)}: ${w1.buy.toFixed(2)} ${B} lifted offers in 1m but price didn't move (${move >= 0 ? '+' : ''}${move.toFixed(1)} bps). A passive seller is capping it. Bearish if it keeps capping.`, 'bear', 90);
+  }
+  if (h >= 180) {
+    const w = E.samples.filter(s => s[0] >= t - 300);
+    if (w.length > 30) {
+      const prices = w.map(s => s[1]), earlier = w.filter(s => s[0] < t - 15).map(s => s[2]);
+      const w5 = win(300, t), margin = Math.max(.1 * w5.vol, c.minVol);
+      const hi = Math.max(...prices), lo = Math.min(...prices);
+      if (earlier.length && bps(lo, hi) >= c.moveBps) {
+        const eh = Math.max(...earlier), el = Math.min(...earlier);
+        if (px >= hi && E.cvd < eh - margin) say('div_bear', `Bearish CVD divergence: price at a 5m high (${fmt0(px)}) but CVD is ${(eh - E.cvd).toFixed(2)} ${B} below its earlier high. Buyers are weakening, so watch for a failed breakout.`, 'bear', 120);
+        else if (px <= lo && E.cvd > el + margin) say('div_bull', `Bullish CVD divergence: price at a 5m low (${fmt0(px)}) but CVD is ${(E.cvd - el).toFixed(2)} ${B} above its earlier low. Sellers are running out of steam, so watch for a reversal.`, 'bull', 120);
+      }
+    }
+  }
+  const w10 = win(10, t), w300 = win(300, t), rate = h ? w300.n / Math.min(300, h) * 10 : 0;
+  if (rate && w10.n >= 20 && w10.n > 3 * rate) {
+    const side = w10.ratio > .2 ? 'buyers' : w10.ratio < -.2 ? 'sellers' : 'both sides';
+    say('spike', `Activity spike: ${(w10.n / rate).toFixed(1)}x normal trade rate in the last 10s, led by ${side} (${w10.delta >= 0 ? '+' : ''}${w10.delta.toFixed(2)} ${B} delta).`, 'info', 45);
+  }
+  const [imb, b, a] = imbalance();
+  if (imb >= c.imbAlert) say('imb_bid', `Book heavily BID within ±${c.imbBand} bps (${b.toFixed(1)} vs ${a.toFixed(1)} ${B}, imb +${imb.toFixed(2)}). Supportive, but resting orders can vanish.`, 'bull', 120);
+  else if (imb <= -c.imbAlert) say('imb_ask', `Book heavily OFFERED within ±${c.imbBand} bps (${b.toFixed(1)} vs ${a.toFixed(1)} ${B}, imb ${imb.toFixed(2)}). Overhead supply, but resting orders can vanish.`, 'bear', 120);
+}
+
+function scanWalls(t) {
+  const c = cfg, mid = book.mid, B = base(); if (mid == null) return;
+  const band = mid * c.wallBand / 1e4, bs = c.wallBucket, bk = new Map();
+  for (const [p, q] of book.bids) if (p >= mid - band) { const k = 'bid|' + Math.floor(p / bs) * bs; bk.set(k, (bk.get(k) || 0) + q); }
+  for (const [p, q] of book.asks) if (p <= mid + band) { const k = 'ask|' + Math.floor(p / bs) * bs; bk.set(k, (bk.get(k) || 0) + q); }
+  if (bk.size < 5) return;
+  const vals = [...bk.values()].sort((a, b) => a - b), n = vals.length;
+  const med = n % 2 ? vals[(n - 1) / 2] : (vals[n / 2 - 1] + vals[n / 2]) / 2;
+  const th = Math.max(c.wallMin, c.wallMult * med);
+  const cur = new Map([...bk].filter(([, q]) => q >= th));
+  for (const [k, q] of cur) {
+    const w = E.walls.get(k);
+    if (!w) E.walls.set(k, {size: q, peak: q, first: t, last: t, ann: false});
+    else {
+      w.size = q; w.last = t; w.peak = Math.max(w.peak, q);
+      if (!w.ann && t - w.first >= 10) {
+        w.ann = true; const [side, l] = k.split('|'), lvl = +l, d = bps(mid, lvl);
+        say('wall_' + k, `${side === 'bid' ? 'Bid' : 'Ask'} wall: ${q.toFixed(1)} ${B} at ${fmt0(lvl)} (${d >= 0 ? '+' : ''}${d.toFixed(0)} bps from mid).`, side === 'bid' ? 'bull' : 'bear', 300);
+      }
+    }
+  }
+  for (const [k, w] of [...E.walls]) {
+    if (cur.has(k)) continue;
+    E.walls.delete(k);
+    const [side, l] = k.split('|'), lvl = +l;
+    if (Math.abs(bps(mid, lvl)) > c.wallBand || t - w.first < 5) continue;
+    let traded = 0;
+    for (let i = E.head; i < E.trades.length; i++) { const r = E.trades[i]; if (r[0] >= w.last - 5 && r[1] >= lvl && r[1] < lvl + bs) traded += r[2]; }
+    const ref = E.last ?? mid, crossed = side === 'ask' ? ref >= lvl : ref < lvl + bs;
+    if (crossed && traded >= .3 * w.peak) {
+      if (side === 'ask') say('eat_' + k, `Ask wall at ${fmt0(lvl)} got EATEN (${traded.toFixed(1)} ${B} traded through). Buyers broke the level.`, 'bull', 120);
+      else say('eat_' + k, `Bid wall at ${fmt0(lvl)} got HIT through (${traded.toFixed(1)} ${B} sold into it). Support broke.`, 'bear', 120);
+    } else if (traded < .3 * w.peak) {
+      say('pull_' + k, `${side === 'bid' ? 'Bid' : 'Ask'} wall at ${fmt0(lvl)} (${w.peak.toFixed(1)} ${B}) was PULLED without trading. Possible spoof, so don't trust that level.`, 'warn', 120);
+    }
+  }
+}
+
+// ---- feeds
+let ws = null, gen = 0, backoff = 1, retryTimer = null;
+function setStatus(s, live = false) { E.status = s; E.live = live; }
+function connect() {
+  const my = ++gen;
+  clearTimeout(retryTimer);
+  if (ws) { try { ws.close(); } catch (e) {} }
+  book.clear();
+  setStatus('connecting…');
+  const cb = cfg.exchange === 'coinbase';
+  const sock = ws = new WebSocket(cb ? 'wss://advanced-trade-ws.coinbase.com' : 'wss://ws.kraken.com/v2');
+  sock.onopen = () => {
+    if (my !== gen) return;
+    if (cb) for (const ch of ['level2', 'market_trades', 'heartbeats']) sock.send(JSON.stringify({type: 'subscribe', product_ids: [cfg.product], channel: ch}));
+    else {
+      const sym = cfg.product.replace('-', '/');
+      sock.send(JSON.stringify({method: 'subscribe', params: {channel: 'book', symbol: [sym], depth: 1000}}));
+      sock.send(JSON.stringify({method: 'subscribe', params: {channel: 'trade', symbol: [sym], snapshot: false}}));
+    }
+    setStatus('subscribed');
+  };
+  sock.onmessage = ev => {
+    if (my !== gen) return;
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (cb) {
+      if (m.channel === 'l2_data') {
+        for (const e of m.events || []) {
+          if (e.type === 'snapshot') book.clear();
+          for (const u of e.updates || []) book.set(u.side === 'bid', +u.price_level, +u.new_quantity);
+        }
+        setStatus('live', true); backoff = 1;
+      } else if (m.channel === 'market_trades') {
+        for (const e of m.events || []) {
+          if (e.type !== 'update') continue;
+          const tr = (e.trades || []).slice().sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+          for (const x of tr) { const s = String(x.side || '').toUpperCase(); onTrade(+x.price, +x.size, s === 'BUY' ? true : s === 'SELL' ? false : null); }
+        }
+      } else if (m.type === 'error') setStatus('error: ' + String(m.message || '').slice(0, 60));
+    } else {
+      if (m.channel === 'book') {
+        if (m.type === 'snapshot') book.clear();
+        for (const d of m.data || []) {
+          for (const l of d.bids || []) book.set(true, +l.price, +l.qty);
+          for (const l of d.asks || []) book.set(false, +l.price, +l.qty);
+        }
+        if (book.bids.size > 1050 || book.asks.size > 1050) book.truncate(1000);
+        setStatus('live', true); backoff = 1;
+      } else if (m.channel === 'trade') {
+        for (const x of m.data || []) onTrade(+x.price, +x.qty, x.side === 'buy');
+      } else if (m.method === 'subscribe' && m.success === false) setStatus('error: ' + String(m.error || '').slice(0, 60));
+    }
+  };
+  sock.onclose = () => {
+    if (my !== gen) return;
+    book.clear();
+    setStatus(`reconnecting in ${backoff}s`);
+    retryTimer = setTimeout(connect, backoff * 1000);
+    backoff = Math.min(backoff * 2, 30);
+  };
+  sock.onerror = () => {};
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (!ws || ws.readyState > 1)) { backoff = 1; connect(); }
+});
+
+// ---- rendering
+const chart = $('chart');
+function drawChart() {
+  const W = chart.clientWidth, H = chart.clientHeight; if (!W || !H) return;
+  const S = E.samples;
+  if (S.length < 2) { chart.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">Collecting data…</text>`; return; }
+  const narrow = W < 520, L = 6, R = narrow ? 70 : 86, T = 10, gap = 14;
+  const pH = Math.round((H - T - 24) * .64), cTop = T + pH + gap, cH = H - cTop - 22;
+  const t1 = S[S.length - 1][0], t0 = Math.max(S[0][0], t1 - HIST), span = Math.max(t1 - t0, 30);
+  const x = t => L + (t - (t1 - span)) / span * (W - L - R);
+  let lo = Infinity, hi = -Infinity, clo = Infinity, chi = -Infinity;
+  for (const s of S) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); clo = Math.min(clo, s[2]); chi = Math.max(chi, s[2]); }
+  const pad = Math.max((hi - lo) * .08, hi * 2e-5); lo -= pad; hi += pad;
+  clo = Math.min(clo, 0); chi = Math.max(chi, 0); if (chi - clo < 1e-6) { chi += 1; clo -= 1; }
+  const py = p => T + (hi - p) / (hi - lo) * pH, cy = v => cTop + (chi - v) / (chi - clo) * cH;
+  const line = S.map((s, i) => (i ? 'L' : 'M') + x(s[0]).toFixed(1) + ' ' + py(s[1]).toFixed(1)).join('');
+  const z = cy(0);
+  const area = 'M' + x(S[0][0]).toFixed(1) + ' ' + z + S.map(s => 'L' + x(s[0]).toFixed(1) + ' ' + cy(s[2]).toFixed(1)).join('') + 'L' + x(t1).toFixed(1) + ' ' + z + 'Z';
+  const last = S[S.length - 1], up = last[2] >= 0;
+  let g = '';
+  for (let k = 0; k <= 2; k++) { const v = lo + (hi - lo) * (k / 2), yy = py(v); g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--rule)"/>`; if (k !== 1 || !narrow) g += `<text x="${W - R + 8}" y="${yy + 4}">${esc(fmt0(v))}</text>`; }
+  const ticks = narrow ? [-10, -5, 0] : [-15, -10, -5, 0];
+  for (const m of ticks) { const tt = t1 + m * 60; if (tt < t1 - span) continue; const xx = x(tt); g += `<text x="${xx}" y="${H - 4}" text-anchor="${m === 0 ? 'end' : 'middle'}">${m === 0 ? 'now' : m + 'm'}</text>`; }
+  chart.innerHTML = g +
+    `<line x1="${L}" x2="${W - R}" y1="${z}" y2="${z}" stroke="var(--mute)" stroke-dasharray="3 3"/>` +
+    `<path d="${area}" fill="${up ? 'var(--buy)' : 'var(--sell)'}" fill-opacity=".28" stroke="${up ? 'var(--buy)' : 'var(--sell)'}" stroke-width="1.5"/>` +
+    `<path d="${line}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>` +
+    `<circle cx="${x(last[0])}" cy="${py(last[1])}" r="4" fill="var(--band)" stroke="var(--bg)" stroke-width="2"/>` +
+    `<text x="${W - R + 8}" y="${cTop + 12}">CVD</text>` +
+    `<text x="${W - R + 8}" y="${cTop + 30}" style="fill:${up ? 'var(--buy)' : 'var(--sell)'};font-weight:600">${last[2] >= 0 ? '+' : ''}${esc(last[2].toFixed(2))}</text>`;
+}
+const chartRO = new ResizeObserver(drawChart); chartRO.observe(chart);
+
+function render() {
+  const t = now(), px = E.last, B = base();
+  $('pair').textContent = `${cfg.product} · ${cfg.exchange === 'coinbase' ? 'Coinbase' : 'Kraken'}`;
+  $('status').textContent = E.status;
+  $('dot').className = 'dot' + (E.live ? ' live' : '');
+  $('price').textContent = fmtPx(px);
+  document.title = px ? `${fmt0(px)} · BTC Orderflow` : 'BTC Orderflow';
+  const sp = book.spread; $('spread').textContent = 'spread ' + (sp == null ? '—' : fmtPx(sp));
+  $('cvd').textContent = `CVD ${E.cvd >= 0 ? '+' : ''}${E.cvd.toFixed(2)} ${B}`;
+  $('tps').textContent = (win(10, t).n / 10).toFixed(1) + ' trades/s';
+  const sc = px ? bias(t) : 0;
+  const lab = !px ? 'Waiting for data' : sc >= 40 ? 'Buyers in control' : sc >= 15 ? 'Leaning bullish' : sc > -15 ? 'Balanced, two-way' : sc > -40 ? 'Leaning bearish' : 'Sellers in control';
+  $('blabel').textContent = lab; $('bscore').textContent = 'bias ' + (sc > 0 ? '+' : '') + sc;
+  $('knob').style.left = ((sc + 100) / 2) + '%';
+  const h = hist(t);
+  $('warm').hidden = h >= 60;
+  $('warm').textContent = `Warming up: reads start after 60 seconds of data (${Math.floor(h)}s so far).`;
+
+  $('flow').innerHTML = [['1m', 60], ['5m', 300], ['15m', 900]].map(([l, s]) => {
+    const w = win(s, t), mv = bps(priceAt(s, t), px), cl = w.delta > 0 ? 'b' : w.delta < 0 ? 's' : '';
+    return `<tr><td>${l}</td><td>${w.buy.toFixed(2)}</td><td>${w.sell.toFixed(2)}</td><td class="${cl}">${w.delta >= 0 ? '+' : ''}${w.delta.toFixed(2)}</td><td class="${cl}">${w.ratio >= 0 ? '+' : ''}${(w.ratio * 100).toFixed(0)}%</td><td>${mv >= 0 ? '+' : ''}${mv.toFixed(1)} bps</td></tr>`;
+  }).join('');
+  const [imb, bv, av] = imbalance();
+  $('imb').textContent = `Sizes in ${B}. Book imbalance within ±${cfg.imbBand} bps of mid: ${imb >= 0 ? '+' : ''}${imb.toFixed(2)} (${bv.toFixed(1)} bid / ${av.toFixed(1)} ask).`;
+
+  const mid = book.mid;
+  const wr = [...E.walls].sort((a, b) => b[1].size - a[1].size).slice(0, 6);
+  $('walls').innerHTML = wr.length ? wr.map(([k, w]) => {
+    const [side, l] = k.split('|'), d = mid ? bps(mid, +l) : null;
+    return `<tr><td class="${side === 'bid' ? 'b' : 's'}">${side === 'bid' ? 'Bid' : 'Ask'}</td><td>${esc(fmt0(+l))}</td><td>${w.size.toFixed(1)}</td><td>${d == null ? '—' : (d >= 0 ? '+' : '') + d.toFixed(0) + ' bps'}</td><td>${Math.round(t - w.first)}s</td></tr>`;
+  }).join('') : '<tr><td class="empty" colspan="5">No walls in view right now.</td></tr>';
+
+  $('lph').textContent = `Large prints, ${fmt0(cfg.largeUsd)} and up`;
+  $('prints').innerHTML = E.large.length ? E.large.slice(0, 8).map(([ts, ap, sz, b]) =>
+    `<tr><td>${esc(hms(ts * 1000))}</td><td class="${b ? 'b' : 's'}">${b ? 'Buy' : 'Sell'}</td><td>${sz.toFixed(2)}</td><td>${esc(fmt0(ap * sz))}</td><td>${esc(fmt0(ap))}</td></tr>`).join('')
+    : '<tr><td class="empty" colspan="5">None yet.</td></tr>';
+
+  if (E.reads.length) $('reads').innerHTML = E.reads.map(([ts, tx, tone]) => `<li class="${tone}"><time>${esc(hms(ts * 1000))}</time><p>${esc(tx)}</p></li>`).join('');
+  else $('reads').innerHTML = '<li class="info"><time>—</time><p>No reads yet. They appear as orderflow events happen.</p></li>';
+  drawChart();
+}
+
+// ---- settings
+function fillForm() { for (const f of FIELDS) $(f).value = cfg[f]; }
+fillForm();
+$('apply').addEventListener('click', () => {
+  for (const f of FIELDS) { const v = $(f).value; cfg[f] = typeof DEF[f] === 'number' ? (isFinite(+v) && v !== '' ? +v : DEF[f]) : (v.trim() || DEF[f]); }
+  cfg.product = cfg.product.toUpperCase().replace('/', '-');
+  try { localStorage.setItem('ofcfg', JSON.stringify(cfg)); } catch (e) {}
+  fillForm(); resetEngine(); backoff = 1; connect(); render();
+});
+$('reset').addEventListener('click', () => { cfg = {...DEF}; try { localStorage.removeItem('ofcfg'); } catch (e) {} fillForm(); resetEngine(); backoff = 1; connect(); render(); });
+
+setInterval(() => { try { tick(); } catch (e) { E.status = 'engine error: ' + e.message; } }, 1000);
+setInterval(render, 500);
+connect(); render();
+}
+</script>
+</body>
+</html>
