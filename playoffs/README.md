@@ -23,7 +23,7 @@ Open http://localhost:8787, enter your league ID (or paste your league's URL), o
 
 ## Deploy on Netlify
 
-The site deploys with the rest of this repo: the app is served at `/playoffs/`, and `netlify/functions/espn.mjs` provides the `/api/espn` endpoint it needs (ESPN's API can't be called from a browser directly). The function is picked up automatically.
+Connect the repo in Netlify and deploy `main`. `netlify.toml` at the repo root sets the publish directory to `playoffs/` (no build command), and `netlify/functions/espn.mjs` provides the `/api/espn` endpoint the page needs, because ESPN's API can't be called from a browser directly. Netlify picks up the function automatically.
 
 ## Files
 
