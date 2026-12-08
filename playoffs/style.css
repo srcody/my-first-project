@@ -63,6 +63,7 @@ code { font-size: 0.9em; background: var(--surface-2); padding: 1px 5px; border-
   font-weight: 600; background: none; transition: background 0.15s, border-color 0.15s;
 }
 .btn.primary { background: var(--accent); color: #fff; }
+a.btn { display: inline-block; text-decoration: none; margin-top: 6px; }
 @media (prefers-color-scheme: dark) { .btn.primary { color: #0b1a2e; } }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.ghost { border-color: var(--line); background: var(--surface); }
