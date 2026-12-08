@@ -21,6 +21,19 @@ Open http://localhost:8787, enter your league ID (or paste your league's URL), o
 
 **Private leagues** need your `espn_s2` and `SWID` cookies (the page explains where to find them). They're sent only to this app's server, which forwards them to ESPN.
 
+## Open your league automatically (for sharing)
+
+So league mates can just open the link, set these **environment variables** in Netlify (Site configuration → Environment variables), then redeploy:
+
+| Variable | Value |
+|---|---|
+| `ESPN_LEAGUE_ID` | your league ID |
+| `ESPN_S2` | your `espn_s2` cookie (private leagues only) |
+| `ESPN_SWID` | your `SWID` cookie, including the `{ }` (private leagues only) |
+| `ESPN_SEASON` | optional, e.g. `2026`; defaults to the current season |
+
+The cookies stay on Netlify's server: the page never sees them, and they're only ever sent to ESPN for that one league ID, so the site can't be used to read your other leagues. If you sign out of ESPN in the browser you copied them from, they may stop working; copy them again and update the variables.
+
 ## Deploy on Netlify
 
 Connect the repo in Netlify and deploy `main`. `netlify.toml` at the repo root sets the publish directory to `playoffs/` (no build command), and `netlify/functions/espn.mjs` provides the `/api/espn` endpoint the page needs, because ESPN's API can't be called from a browser directly. Netlify picks up the function automatically.

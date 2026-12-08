@@ -1,10 +1,12 @@
 // Local server: serves the app and the ESPN proxy. Run with `node server.js`
 // (Node 18+), then open http://localhost:8787/
+// To open one league automatically, set ESPN_LEAGUE_ID (and ESPN_S2 / ESPN_SWID
+// for a private league), e.g. ESPN_LEAGUE_ID=123 ESPN_S2=... ESPN_SWID=... node server.js
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchLeague } from './espn-proxy.js';
+import { fetchForVisitor, hostedLeague } from './espn-proxy.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
@@ -21,13 +23,14 @@ function send(res, status, body, type = 'application/json') {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/api/config') return send(res, 200, hostedLeague() || {});
   if (url.pathname === '/api/espn') {
     if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' });
     let raw = '';
     for await (const chunk of req) { raw += chunk; if (raw.length > 10000) return send(res, 413, { error: 'Too large.' }); }
     let body = {};
     try { body = JSON.parse(raw || '{}'); } catch { return send(res, 400, { error: 'Bad JSON.' }); }
-    const out = await fetchLeague(body);
+    const out = await fetchForVisitor(body);
     return send(res, out.status, out.body);
   }
   // The app lives at /playoffs/ when deployed next to the weather app; accept both.
