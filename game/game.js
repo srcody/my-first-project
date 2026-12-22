@@ -47,8 +47,7 @@ const passes = new Uint8Array(NC);
 const compQ = new Float32Array(NC);
 const seal = new Float32Array(NC);
 const aged = new Uint8Array(NC);
-const lastPass = new Float32Array(NC);
-const stamp = new Int32Array(NC);
+const lastPass = new Float32Array(NC);  // step time a working tool was last over the cell
 const rnd = new Float32Array(NC);
 {
   const r = rng(7);
@@ -56,7 +55,7 @@ const rnd = new Float32Array(NC);
 }
 function resetLot() {
   cut.fill(0); base.fill(0); asph.fill(0); temp.fill(0); passes.fill(0);
-  compQ.fill(0); seal.fill(0); aged.fill(0); lastPass.fill(-99); stamp.fill(-5);
+  compQ.fill(0); seal.fill(0); aged.fill(0); lastPass.fill(-99);
   lotDirty = true;
 }
 const cellIndex = (ix, iz) => iz * GX + ix;
@@ -1095,6 +1094,7 @@ const STAGES = [
       'Full trucks haul off and an empty one pulls in.',
     ],
     objective: 'Dig the whole lot down to 5 in',
+    graded: 'fresh ground in every bite, and your time.',
     done: (c) => cut[c] >= 0.11,
     fill: (c) => { cut[c] = TARGET_CUT; },
   },
@@ -1108,6 +1108,7 @@ const STAGES = [
       'Gray means at grade. Brown spots still need stone.',
     ],
     objective: 'Spread 3 in of stone base everywhere',
+    graded: 'straight passes, little overlap, blade up off the lot, and your time.',
     done: (c) => base[c] >= 0.065,
     fill: (c) => { base[c] = BASE_T; },
   },
@@ -1117,10 +1118,11 @@ const STAGES = [
     desc: 'Lay a 2½-inch mat of hot asphalt across the base. The paver drops the mat out of the screed behind it.',
     tips: [
       'Tap <b>SCREED ON</b> and drive <b>forward</b> in long, straight passes.',
-      'The screed is 3 m wide. Overlap passes a little so there are no gaps.',
+      'The screed is 3 m wide. Overlap passes a little so there are no gaps, but not too much.',
       'When the hopper runs low, pull its front up to the back of the <b>asphalt truck</b> on the west pad.',
     ],
     objective: 'Pave the whole lot',
+    graded: 'straight passes, little overlap, screed off outside the lot, and your time.',
     done: (c) => asph[c] === 1,
     fill: (c) => { asph[c] = 1; temp[c] = Math.max(temp[c], 0.5); },
   },
@@ -1134,6 +1136,7 @@ const STAGES = [
       'The mat cools over time, so roll the <b>warm brown areas</b> first for the best quality.',
     ],
     objective: 'Roll every spot once',
+    graded: 'rolling while hot, straight passes, little overlap, and your time.',
     done: (c) => passes[c] >= PASS_N,
     fill: (c) => { if (passes[c] < PASS_N) { compQ[c] = 0.45; passes[c] = PASS_N; } },
   },
@@ -1147,6 +1150,7 @@ const STAGES = [
       'Refill at the <b>sealer totes</b> on the east pad.',
     ],
     objective: 'Seal the entire lot',
+    graded: 'straight passes, little overlap, spray off outside the lot, and your time.',
     done: (c) => seal[c] >= 0.99,
     fill: (c) => { seal[c] = 1; },
   },
@@ -1155,7 +1159,7 @@ const STAGES = [
 // ---------------------------------------------------------------- game state
 const G = {
   state: 'loading', job: null, stepIdx: 0, stage: 0, time: 0, progress: 0, reached: false,
-  machine: null, parked: [], coverage: [], rollQ: 0,
+  machine: null, parked: [], scores: {}, q: null,
   view: 'chase', lookYaw: 0, lookPitch: -0.12, orbitYaw: 0, orbitPitch: 0, lastLook: 0,
   frame: 0, finale: null, hintText: '',
 };
@@ -1471,9 +1475,10 @@ function doBite(m) {
   const p = reachWorld(m);
   let removed = 0;
   forCellsInCircle(p.x, p.z, m.digR, (c) => {
-    if (cut[c] < TARGET_CUT) { removed += TARGET_CUT - cut[c]; cut[c] = TARGET_CUT; }
+    if (cut[c] < TARGET_CUT) { removed += TARGET_CUT - cut[c]; cut[c] = TARGET_CUT; if (!G.reached) G.q.dug++; }
   });
   m.load = Math.min(m.cap, m.load + removed);
+  if (!G.reached) G.q.bites++;
   if (removed > 0) {
     lotDirty = true;
     Sound.burst(0.5, 500, 0.35);
@@ -1521,6 +1526,62 @@ function updateHaul(dt) {
 }
 
 // ---------------------------------------------------------------- per-machine work
+// ---- grading: how well the current step is being driven
+// Limits are [full marks, zero marks]. Targets assume a rented Mk I, so better gear beats the clock.
+const GRADE = {
+  bites: [0.4, 0.1],       // share of each bite that was fresh ground
+  turn: [4, 24],            // degrees of steering per metre while laying material
+  waste: [0.25, 1.2],       // ground covered twice or off the lot, as a share of the lot
+  time: [1.2, 3],           // time taken against the target
+};
+const PAR = [[20, 0.6], [20, 0.4], [30, 0.6], [25, 0.4], [20, 0.3]]; // target seconds per step: fixed + per m2
+const PART_NAME = { bites: 'Clean bites', heat: 'Rolled hot', straight: 'Straight', waste: 'No waste', time: 'Time' };
+const newGrade = () => ({ t: 0, bites: 0, dug: 0, dist: 0, turn: 0, over: 0, off: 0 });
+const grade = ([full, zero], v) => clamp((v - zero) / (full - zero), 0, 1);
+const lotArea = () => NA * CS * CS;
+function stepScore(stage) {
+  const q = G.q;
+  const parts = {};
+  const weigh = {};
+  if (stage === 0) {
+    const m = G.machine;
+    parts.bites = q.bites ? grade(GRADE.bites, q.dug / (q.bites * Math.PI * m.digR * m.digR / (CS * CS))) : 1;
+    weigh.bites = 0.6; weigh.time = 0.4;
+  } else {
+    if (stage === 3) {
+      let sum = 0, n = 0;
+      for (let c = 0; c < NC; c++) if (active[c] && passes[c] >= PASS_N) { sum += Math.min(1, compQ[c]); n++; }
+      parts.heat = n ? sum / n : 1;
+      weigh.heat = 0.35;
+    }
+    parts.straight = q.dist > 1 ? grade(GRADE.turn, (q.turn / q.dist) * 180 / Math.PI) : 1;
+    parts.waste = grade(GRADE.waste, (q.over + q.off) / NA);
+    if (stage === 3) { weigh.straight = 0.25; weigh.waste = 0.15; weigh.time = 0.25; } else { weigh.straight = 0.35; weigh.waste = 0.35; weigh.time = 0.3; }
+  }
+  parts.time = grade(GRADE.time, q.t / (PAR[stage][0] + PAR[stage][1] * lotArea()));
+  let total = 0;
+  for (const k in weigh) total += weigh[k] * parts[k];
+  return { total, parts };
+}
+// Call before the tool changes the ground, while it's working. Returns the material spilled off the lot, in cells.
+function trackPass(m, dt, lx0, lx1, lz0, lz1) {
+  const q = G.q, done = STAGES[G.stage].done;
+  if (G.reached) return 0;
+  let fresh = 0;
+  forCellsInRect(m, lx0, lx1, lz0, lz1, (c) => {
+    if (!done(c)) fresh++;
+    else if (q.t - lastPass[c] > 1.5) q.over++; // came back over finished ground
+    lastPass[c] = q.t;
+  });
+  const d = Math.abs(m.v) * dt;
+  if (fresh) { q.dist += d; q.turn += Math.abs(m.w) * dt; }
+  if (m.type === 'roller') return 0;
+  const p = toWorld(m, 0, (lz0 + lz1) / 2);
+  if (inLot(p.x, p.z, 1)) return 0;
+  const spilled = d * (lx1 - lx0) / (CS * CS);
+  q.off += spilled;
+  return spilled;
+}
 // use up material; the last fraction of a cell counts as empty so "out of stone" etc. always fires
 function spend(m, cells) {
   const left = m.load * m.loadCells - cells;
@@ -1550,6 +1611,7 @@ function workMachine(m, dt, now) {
       if (m.load >= 1) { toast('Blade full of stone.', 'good', 1.6); Sound.click(); }
     }
     if (m.toolOn && moving && m.load > 0) {
+      m.load = spend(m, trackPass(m, dt, -0.95 * m.wm, 0.95 * m.wm, 1.1, 1.8));
       let used = 0;
       forCellsInRect(m, -0.95 * m.wm, 0.95 * m.wm, 1.1, 1.8, (c) => {
         if (base[c] < BASE_T - 1e-4 && m.load * m.loadCells - used > 0) {
@@ -1582,6 +1644,7 @@ function workMachine(m, dt, now) {
     }
     if (m.toolOn && m.load > 0) {
       if (m.v > 0.1) {
+        m.load = spend(m, trackPass(m, dt, -1.55 * m.wm, 1.55 * m.wm, -2.3, -1.65));
         let used = 0;
         forCellsInRect(m, -1.55 * m.wm, 1.55 * m.wm, -2.3, -1.65, (c) => {
           if (!asph[c] && used < m.load * m.loadCells) { asph[c] = 1; temp[c] = 1; passes[c] = 0; used++; }
@@ -1593,11 +1656,10 @@ function workMachine(m, dt, now) {
     return m.toolOn ? 0.7 : 0;
   }
   if (m.type === 'roller') {
-    const f = G.frame;
+    if (m.toolOn && moving) trackPass(m, dt, -0.9 * m.wm, 0.9 * m.wm, -1.85, 1.85);
     forCellsInRect(m, -0.9 * m.wm, 0.9 * m.wm, -1.85, 1.85, (c) => {
-      stamp[c] = f;
       if (m.toolOn && moving && asph[c] && passes[c] < PASS_N) {
-        passes[c] = PASS_N; lastPass[c] = now;
+        passes[c] = PASS_N;
         compQ[c] = 0.35 + 0.65 * temp[c];
         lotDirty = true;
       }
@@ -1616,6 +1678,7 @@ function workMachine(m, dt, now) {
     }
     if (m.toolOn && m.load > 0) {
       if (moving) {
+        m.load = spend(m, trackPass(m, dt, -1.65 * m.wm, 1.65 * m.wm, -3.1, -2.4));
         let used = 0;
         forCellsInRect(m, -1.65 * m.wm, 1.65 * m.wm, -3.1, -2.4, (c) => {
           if (asph[c] && seal[c] < 1 && used < m.load * m.loadCells) { used += 1 - seal[c]; seal[c] = 1; }
@@ -1829,7 +1892,7 @@ function drawMinimap() {
 
 // ---------------------------------------------------------------- HUD
 const ui = {
-  stageChip: $('stageChip'), stageName: $('stageName'), clock: $('clock'), objective: $('objective'),
+  stageChip: $('stageChip'), stageName: $('stageName'), clock: $('clock'), objective: $('objective'), quality: $('quality'),
   fill: $('progressFill'), pct: $('progressPct'), speed: $('gSpeed'), head: $('gHead'),
   loadLabel: $('gLoadLabel'), loadFill: $('gLoadFill'), readLabel: $('gReadLabel'), read: $('gRead'),
   action: $('actionBtn'), actionLabel: $('actionLabel'), actionSub: $('actionSub'), next: $('nextBtn'),
@@ -1859,6 +1922,9 @@ function updateHUD() {
   ui.fill.classList.toggle('done', G.reached);
   setText(ui.pct, G.reached ? '100% · DONE' : `${pct}%`);
   setText(ui.objective, st.objective);
+  const qual = Math.round((G.scores[G.stage] ?? stepScore(G.stage)).total * 100);
+  setText(ui.quality, `QUALITY ${qual}%`);
+  ui.quality.className = qual >= 90 ? 'great' : qual >= STANDARD * 100 ? '' : 'poor';
   setText(ui.speed, `${(Math.abs(m.v) * 2.237).toFixed(1)} mph`);
   setText(ui.head, compass(m.h));
   setText(ui.loadLabel, `${m.loadLabel} ${Math.round((m.load / m.cap) * 100)}%`);
@@ -1905,7 +1971,8 @@ function computeProgress() {
   return n / NA;
 }
 function coolMat(dt) {
-  for (let c = 0; c < NC; c++) if (asph[c] && temp[c] > 0.08) temp[c] = Math.max(0.08, temp[c] - dt / 420);
+  const k = dt / (420 * Math.max(1, lotArea() / 100)); // a big lot takes longer to pave, so its mat holds heat longer
+  for (let c = 0; c < NC; c++) if (asph[c] && temp[c] > 0.08) temp[c] = Math.max(0.08, temp[c] - k);
 }
 
 // ---------------------------------------------------------------- stage flow
@@ -1915,7 +1982,9 @@ function showCard(i) {
   $('cardTitle').textContent = st.title;
   $('cardMachine').textContent = G.machine.name.toUpperCase();
   $('cardDesc').textContent = st.desc;
-  $('cardTips').innerHTML = st.tips.map((t) => `<li>${t}</li>`).join('');
+  $('cardTips').innerHTML = [...st.tips, `<b>Graded on:</b> ${st.graded}`].map((t) => `<li>${t}</li>`).join('');
+  updateHUD();
+  setHint('');
   G.state = 'card';
   show('card', true);
   show('hud', true);
@@ -1924,6 +1993,7 @@ const isLastStep = () => !G.job || G.stepIdx >= G.job.steps.length - 1;
 function beginStage(i) {
   G.stage = i;
   G.reached = false;
+  G.q = newGrade(); lastPass.fill(-99);
   G.autoNext = 0;
   G.progress = 0;
   spawnMachine(i);
@@ -1935,12 +2005,7 @@ function beginStage(i) {
 function nextStage() {
   if (!G.reached) return;
   const st = STAGES[G.stage];
-  G.coverage[G.stage] = 1;
-  if (st.key === 'roll') {
-    let q = 0, n = 0;
-    for (let c = 0; c < NC; c++) if (active[c]) { q += Math.min(1, compQ[c]); n++; }
-    G.rollQ = q / n;
-  }
+  G.scores[G.stage] ??= stepScore(G.stage);
   for (let c = 0; c < NC; c++) if (active[c] && !st.done(c)) st.fill(c);
   lotDirty = true;
   const m = G.machine;
@@ -2047,23 +2112,31 @@ function updateFinale(dt) {
   }
   if (F.t > 8.5 && G.state === 'finale') showResults();
 }
+// 80% quality earns the contract price; perfect work earns 10% more, terrible work 30% less
+const STANDARD = 0.8;
+const payFactor = (q) => (q >= STANDARD ? 1 + 0.1 * (q - STANDARD) / (1 - STANDARD) : 0.7 + 0.3 * q / STANDARD);
 const STEP_LABEL = ['Excavation', 'Stone base', 'Paving', 'Compaction', 'Seal coat'];
 function showResults() {
   G.state = 'results';
+  $('toast').classList.remove('show');
   const job = G.job;
-  const rows = job.steps.map((st) => [STEP_LABEL[st], st === 3 ? G.rollQ || 0 : G.coverage[st] ?? 0]);
-  const quality = rows.reduce((s, r) => s + Math.min(1, r[1]), 0) / rows.length;
+  const rows = job.steps.map((st) => [STEP_LABEL[st], G.scores[st] ?? { total: STANDARD, parts: {} }]);
+  const quality = rows.reduce((a, [, sc]) => a + sc.total, 0) / rows.length;
   const score = Math.round(quality * 100);
-  const stars = score >= 92 ? 3 : score >= 80 ? 2 : 1;
+  const stars = score >= 90 ? 3 : score >= 75 ? 2 : 1;
   $('stars').innerHTML = [0, 1, 2].map((i) => `<span class="${i < stars ? '' : 'off'}">★</span>`).join('');
-  $('resultGrid').innerHTML = rows.map(([n, v]) => `<div class="res-row"><span>${n}</span><div class="rbar"><div style="width:${Math.round(Math.min(1, v) * 100)}%"></div></div><b>${Math.round(Math.min(1, v) * 100)}%</b></div>`).join('') +
+  $('resultGrid').innerHTML = rows.map(([n, sc]) => {
+    const pct = Math.round(sc.total * 100);
+    const parts = Object.entries(sc.parts).map(([k, v]) => `<span class="${v < 0.7 ? 'bad' : ''}">${PART_NAME[k]} ${Math.round(v * 100)}</span>`).join('');
+    return `<div class="res-row"><span>${n}</span><div class="rbar"><div style="width:${pct}%"></div></div><b>${pct}%</b></div><div class="res-parts">${parts}</div>`;
+  }).join('') +
     `<div class="res-row"><span><b style="font-family:inherit;text-align:left">Job time</b></span><span></span><b>${fmtTime(G.time)}</b></div>`;
-  const payout = Math.round((job.pay * (0.7 + 0.3 * Math.min(1, quality))) / 10) * 10;
+  const payout = Math.round((job.pay * payFactor(quality)) / 10) * 10;
   const qAdj = payout - job.pay;
   const net = payout - G.jobRent;
   $('invoice').innerHTML = `<div class="line"><span>INVOICE · ${job.client}</span><span>#${1000 + job.id}</span></div>
     <div class="line"><span>${job.type} (${job.w} × ${job.d} m)</span><span>${money(job.pay)}</span></div>
-    <div class="line"><span>Quality adjustment (${score}%)</span><span>${money(qAdj)}</span></div>
+    <div class="line"><span>Quality ${qAdj < 0 ? 'deduction' : 'bonus'} (${score}%)</span><span>${money(qAdj)}</span></div>
     <div class="line"><span>Equipment rental</span><span>${G.jobRent ? '−' + money(G.jobRent) : '$0'}</span></div>
     <div class="line total"><span>NET PROFIT</span><span>${money(net)}</span></div>`;
   delete C.active;
@@ -2309,8 +2382,8 @@ function renderJobDetail() {
     <p class="jd-blurb">${j.blurb}</p>
     <div class="chips">${stepChips(j.steps)}</div>
     <div class="eq-head">EQUIPMENT</div>${rows}
-    <div class="jd-sum"><div><span>Contract</span><b>${money(j.pay)}</b></div><div><span>Rentals (taken out of the pay)</span><b>${rent ? '−' + money(rent) : '$0'}</b></div><div class="tot"><span>Profit at 100% quality</span><b>${money(j.pay - rent)}</b></div></div>
-    <p class="muted">Pay drops by up to 30% for a sloppy job. Rentals are Mk I and get billed on the invoice. Bigger lots mean more rental days.</p>
+    <div class="jd-sum"><div><span>Contract</span><b>${money(j.pay)}</b></div><div><span>Rentals (taken out of the pay)</span><b>${rent ? '−' + money(rent) : '$0'}</b></div><div class="tot"><span>Profit at 80% quality</span><b>${money(j.pay - rent)}</b></div></div>
+    <p class="muted">Great work earns up to 10% extra. A sloppy job loses up to 30%. Rentals are Mk I and get billed on the invoice. Bigger lots mean more rental days.</p>
     <button class="big-btn" id="jdStart" ${ready ? '' : 'disabled'}>${ready ? 'TAKE THE JOB' : 'RENT OR BUY THE EQUIPMENT'}</button>`;
   $('jdBack').addEventListener('click', () => { detailJob = null; renderOffice(); });
   for (const b of $('jobDetail').querySelectorAll('[data-rent]')) b.addEventListener('click', () => { const t = b.dataset.rent; plan[t] = plan[t] === 'rent' ? null : 'rent'; Sound.click(); renderJobDetail(); });
@@ -2321,7 +2394,7 @@ function renderJobDetail() {
 function checkpoint(stepIdx) {
   let heat = 0;
   for (let c = 0; c < NC; c++) if (active[c]) heat += temp[c];
-  C.active = { job: G.job, jobRent: G.jobRent, stepIdx, time: G.time, coverage: G.coverage, rollQ: G.rollQ, heat: heat / NA };
+  C.active = { job: G.job, jobRent: G.jobRent, stepIdx, time: G.time, scores: G.scores, heat: heat / NA };
   saveCareer();
 }
 function resumeJob() {
@@ -2365,7 +2438,7 @@ function resetJob() {
   G.machine = null;
   clearFinale();
   G.finale = null;
-  G.time = 0; G.coverage = []; G.rollQ = 0;
+  G.time = 0; G.scores = {}; G.q = newGrade();
   haul.x = 2; haul.state = 'parked'; haul.load = 0; haul.count = 0;
 }
 function startJob(saved = null) {
@@ -2384,7 +2457,7 @@ function startJob(saved = null) {
   show('title', false); show('results', false); show('pause', false);
   G.stepIdx = 0;
   if (saved) {
-    G.time = saved.time; G.coverage = saved.coverage; G.rollQ = saved.rollQ; G.stepIdx = saved.stepIdx;
+    G.time = saved.time; G.scores = saved.scores ?? {}; G.stepIdx = saved.stepIdx;
     for (const st of job.steps.slice(0, saved.stepIdx)) {
       for (let c = 0; c < NC; c++) if (active[c]) { STAGES[st].fill(c); if (st === 2) temp[c] = saved.heat; }
       G.stage = st;
@@ -2478,6 +2551,7 @@ function frame(now) {
 
   if (G.state === 'play') {
     G.time += dt;
+    if (!G.reached) G.q.t += dt;
     const m = G.machine;
     // small fixed-size steps, so a slow frame doesn't slow the game down or skip over ground
     const steps = Math.max(1, Math.ceil(dt / 0.034)), h = dt / steps;
@@ -2502,11 +2576,12 @@ function frame(now) {
         // close enough: finish the last few cells and move on automatically
         G.reached = true;
         const st = STAGES[G.stage];
+        const sc = G.scores[G.stage] = stepScore(G.stage);
         for (let c = 0; c < NC; c++) if (active[c] && !st.done(c)) st.fill(c);
         G.progress = 1;
         lotDirty = true;
         Sound.chime();
-        toast(isLastStep() ? 'Step 100% done! Wrapping up the job…' : 'Step 100% done! On to the next step…', 'good', 2.2);
+        toast(`Step done · quality ${Math.round(sc.total * 100)}%${sc.total >= 0.9 ? ' · great work!' : ''}`, 'good', 2.2);
         G.autoNext = 1.8;
       }
     }
