@@ -134,6 +134,9 @@ canvas {
 .report .verdict { font-weight: 700; font-size: 16px; margin-bottom: 4px; }
 .report .verdict.pass { color: var(--good); }
 .report .verdict.fail { color: var(--bad); }
+.stars { font-size: 26px; line-height: 1.2; color: var(--amber); }
+.stars span { color: var(--line); }
+.stars + ul { margin-bottom: 10px; }
 .report ul { list-style: none; display: flex; flex-direction: column; gap: 2px; }
 .report li.ok::before { content: "✓ "; color: var(--good); }
 .report li.no::before { content: "✗ "; color: var(--bad); }
@@ -155,5 +158,6 @@ kbd {
 .pad [data-k="right"] { grid-column: 3; grid-row: 2; }
 .touch-actions { display: flex; flex-direction: column; gap: 8px; }
 .touch button { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.touch button.on { border-color: var(--amber); color: var(--amber); }
 .touch .big { padding: 16px 22px; background: var(--amber); color: #1b1b1b; font-weight: 700; }
 @media (pointer: coarse) { .touch { display: flex; } }

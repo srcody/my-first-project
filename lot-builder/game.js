@@ -48,6 +48,9 @@
     { id: "stripe", name: "Line striper",      speed: 1.6, turn: 2.6, len: 0.9, wid: 0.6, color: "#e9e7e0" },
     { id: "crew",   name: "Layout crew",       speed: 3.0, turn: 5.0, len: 0.45, wid: 0.45, color: "#ff8a2a", tracked: true },
   ];
+  // Where each tool touches the ground: [cells ahead of center, half width]
+  const TOOL = { exc: [1.7, 0.45], steel: [0.55, 0.65], pneu: [0, 0.7], spread: [-0.2, 0.8], paver: [-1.05, 0.9] };
+  const PAR = 20 * 60;                // seconds, for the time star
   const PARK = {
     exc:    [5.6, 0.9, 0],
     steel:  [8.3, 0.9, 0],
@@ -185,6 +188,7 @@
       asks: {},          // pending "press again to confirm" prompts
       parts: [],
       floats: [],
+      cars: [], carT: 0,  // customers, once the lot is open
       announced: null,   // phases already called out on the radio
     };
     paintDirty = true;
@@ -219,6 +223,7 @@
       S.paint.set(d.paint);
       S.machines.forEach((m, i) => { for (const k of SAVED_MACHINE) m[k] = d.machines[i][k]; });
       paintDirty = true;
+      if (S.passed) S.cars = STALLS.map((st) => ({ st, s: carPath(st).total, color: carColor() }));
       renderMachineButtons();
       say("Picked up where you left off. Press R twice to start over.");
     } catch (e) { reset(); }
@@ -264,7 +269,7 @@
   function say(text, key) {
     const now = performance.now();
     if (key) {
-      if (S.lastMsg[key] && now - S.lastMsg[key] < 2500) return;
+      if (S.lastMsg[key] && now - S.lastMsg[key] < (key === "carblock" ? 15000 : 2500)) return;
       S.lastMsg[key] = now;
     }
     S.log.unshift(text);
@@ -288,6 +293,24 @@
       o.connect(g).connect(ac.destination);
       o.start(); o.stop(ac.currentTime + dur);
     } catch (e) { /* audio is optional */ }
+  }
+
+  // A quiet engine note that follows the speed of the machine you're in.
+  let engine = null;
+  const ENGINE_HZ = { exc: 46, steel: 52, spread: 48, paver: 42, pneu: 56, stripe: 92 };
+  function updateEngine() {
+    const ac = beep.ac, m = cur(), hz = ENGINE_HZ[m.id];
+    if (!ac) return; // audio starts with the first beep, after a key press
+    if (!engine) {
+      const o = ac.createOscillator(), lp = ac.createBiquadFilter(), g = ac.createGain();
+      o.type = "sawtooth"; lp.type = "lowpass"; lp.frequency.value = 260; g.gain.value = 0;
+      o.connect(lp).connect(g).connect(ac.destination); o.start();
+      engine = { o, g };
+    }
+    const on = hz && S.started && !S.paused && !muted && !document.hidden;
+    const work = m.id === "exc" && keys.action ? 0.5 : Math.abs(m.v) / m.speed;
+    engine.g.gain.setTargetAtTime(on ? 0.018 + 0.022 * work : 0, ac.currentTime, 0.08);
+    if (hz) engine.o.frequency.setTargetAtTime(hz * (1 + 0.55 * work), ac.currentTime, 0.12);
   }
 
   // ---------- Particles ----------
@@ -347,10 +370,11 @@
     const down = (e) => {
       e.preventDefault();
       if (k === "switch") { select((S.sel + 1) % S.machines.length); return; }
+      if (k === "slow") { keys.slow = !keys.slow; return; }
       if (k === "action") pressAction();
       keys[k] = true;
     };
-    const up = () => { if (k !== "switch") keys[k] = false; };
+    const up = () => { if (k !== "switch" && k !== "slow") keys[k] = false; };
     b.addEventListener("pointerdown", down);
     b.addEventListener("pointerup", up);
     b.addEventListener("pointerleave", up);
@@ -484,6 +508,53 @@
     }
   }
 
+  // ---------- Customers ----------
+  // Once the lot passes, cars come in along the aisle and fill the stalls.
+  const AISLE = LY + ROWS / 2, TURN = 0.9;
+  const STALLS = [];
+  for (let i = 0; i < COLS; i++) {
+    STALLS.push({ x: LX + i + 0.62, y: LY + 1.05, dir: -1 });
+    if (i !== 1) STALLS.push({ x: LX + i + 0.62, y: LY + ROWS - 1.05, dir: 1 }); // column 1 is the van aisle
+  }
+  STALLS.forEach((st) => { st.x = Math.min(st.x, LX + COLS - 0.51); });
+  const CAR_COLORS = ["#b8322a", "#2f5f9e", "#d9d9d6", "#2b2e33", "#8c9299", "#3f7a55", "#c98a2b"];
+  const carColor = () => CAR_COLORS[Math.random() * CAR_COLORS.length | 0];
+  function carPath(st) {
+    const run = WW + 1 - (st.x + TURN), arc = TURN * Math.PI / 2;
+    return { run, arc, total: run + arc + Math.abs(st.y - AISLE) - TURN };
+  }
+  function carPose({ st, s }) {
+    const { run, arc } = carPath(st);
+    if (s < run) return [WW + 1 - s, AISLE, Math.PI];
+    if (s < run + arc) {
+      const t = (s - run) / TURN;
+      return [st.x + TURN * (1 - Math.sin(t)), AISLE + st.dir * TURN * (1 - Math.cos(t)), Math.PI - st.dir * t];
+    }
+    return [st.x, AISLE + st.dir * (TURN + s - run - arc), st.dir * Math.PI / 2];
+  }
+  const carParked = (c) => c.s >= carPath(c.st).total;
+  function updateCars(dt) {
+    if (!S.passed) return;
+    S.carT -= dt;
+    if (S.carT <= 0 && S.cars.length < STALLS.length) {
+      const prev = S.cars[S.cars.length - 1];
+      if (!prev || prev.s > 2.4) { S.cars.push({ st: STALLS[S.cars.length], s: 0, color: carColor() }); S.carT = 1.1; }
+    }
+    S.cars.forEach((c, i) => {
+      const { total } = carPath(c.st);
+      if (c.s >= total) return;
+      const [x, y, a] = carPose(c), ax = x + Math.cos(a) * 0.9, ay = y + Math.sin(a) * 0.9;
+      const prev = S.cars[i - 1];
+      if (prev && !carParked(prev)) { const [px, py] = carPose(prev); if (Math.hypot(px - ax, py - ay) < 0.9) return; }
+      // wait politely for anyone still working in the way
+      if (S.machines.some((m) => circles(m).some(([mx, my, mr]) => Math.hypot(mx - ax, my - ay) < mr + 0.25))) {
+        say("Customers are waiting. Move your machine out of their way.", "carblock");
+        return;
+      }
+      c.s = Math.min(total, c.s + clamp((total - c.s) * 2, 0.3, 3) * dt);
+    });
+  }
+
   // ---------- Movement & collision ----------
   function circles(m) {
     const n = m.len > m.wid * 1.2 ? 2 : 1, r = m.wid / 2 * 0.95;
@@ -498,6 +569,7 @@
       if (k === "haul" && S.haul.away > 0) continue;
       out.push([t.x, t.y - 0.7, 0.62], [t.x, t.y + 0.7, 0.62]);
     }
+    for (const c of S.cars) if (carParked(c)) out.push([c.st.x, c.st.y - 0.4, 0.33], [c.st.x, c.st.y + 0.4, 0.33]);
     return out;
   }
   function collide(m) {
@@ -624,13 +696,14 @@
     for (const f of S.floats) { f.life -= dt; f.y -= dt * 0.5; }
     S.floats = S.floats.filter((f) => f.life > 0);
     if (S.night > 0) S.night = Math.max(0, S.night - dt);
+    updateCars(dt);
   }
 
   function dig(m, dt) {
     if (m.load >= m.cap - 0.01) { say("Bucket full. Swing over to the haul truck and press Space.", "full"); return; }
     const rate = 5 * dt;
     let moved = 0, atGrade = false;
-    for (const c of footprint(m, 1.7, 0.45)) {
+    for (const c of footprint(m, ...TOOL.exc)) {
       const room = m.cap - m.load - moved;
       if (room <= 0) break;
       if (c.asp > 0) {
@@ -660,7 +733,7 @@
   }
 
   function rollSteel(m, d) {
-    for (const c of footprint(m, 0.55, 0.65)) {
+    for (const c of footprint(m, ...TOOL.steel)) {
       if (c.asp > 0) {
         if (S.cured) continue;
         if (c.temp >= SPEC.breakdownF) c.aspD = gain(c.aspD, 5, d, 82, 95);
@@ -675,7 +748,7 @@
   }
 
   function rollPneu(m, d) {
-    for (const c of footprint(m, 0, 0.7)) {
+    for (const c of footprint(m, ...TOOL.pneu)) {
       if (c.asp > 0 && !S.cured) {
         if (c.temp >= SPEC.finishF) { c.fin += d; c.aspD = gain(c.aspD, 0.6, d, 82, 95); }
         else if (c.fin < FIN_MIN) say("Too cool for the rubber tires to knead the surface.", "pcool");
@@ -690,7 +763,7 @@
     if (m.load <= 0.01) { say("Spreader box empty. Reload at the stone truck.", "empty"); return; }
     const cap = S.grade ? SPEC.baseLoose : 4.5;
     let laid = false;
-    for (const c of footprint(m, -0.2, 0.8)) {
+    for (const c of footprint(m, ...TOOL.spread)) {
       if (m.load <= 0) break;
       if (c.asp > 0) continue;
       if (c.cut > SPEC.cutMax && c.base === 0) { // too deep: bring it back up to grade
@@ -713,7 +786,7 @@
 
   function pave(m) {
     if (S.cured) return;
-    for (const c of footprint(m, -1.05, 0.9)) {
+    for (const c of footprint(m, ...TOOL.paver)) {
       if (c.asp > 0) continue;
       if (!baseOK(c)) { say("Base isn't ready under the screed (needs 2–3″ at 95%). Skipping it.", "basefirst"); continue; }
       if (m.load < SPEC.aspLoose) { m.tool = false; say("Hopper's empty. Back up to the hot mix truck.", "hopper"); return; }
@@ -847,8 +920,13 @@
       [p.signs === 1, `Accessible signs ${Math.round(p.signs * 2)}/2`],
     ];
     const pass = checks.every(([ok]) => ok);
-    let bestLine = "";
+    let bestLine = "", stars = "";
     if (pass) {
+      const neat = p.white >= 0.95 && p.blue >= 0.95 && p.over <= 10, fast = S.clock <= PAR;
+      const n = 1 + neat + fast;
+      stars = `<div class="stars" aria-label="${n} of 3 stars">${"★".repeat(n)}<span>${"★".repeat(3 - n)}</span></div>` +
+        `<ul><li class="ok">Passed inspection</li><li class="${neat ? "ok" : "no"}">Clean striping: 95% of lines, 10 or fewer stray spots</li>` +
+        `<li class="${fast ? "ok" : "no"}">Finished inside ${fmtTime(PAR)}</li></ul>`;
       const best = +store.get(BEST_KEY) || Infinity;
       if (!S.passed) {
         S.passed = true;
@@ -859,7 +937,7 @@
     }
     $("report").innerHTML =
       `<div class="verdict ${pass ? "pass" : "fail"}">${pass ? "PASSED" : "FAILED"}</div>` +
-      `<p class="muted">Day ${S.day}, ${fmtTime(S.clock)} on the clock.${bestLine}</p>` +
+      `<p class="muted">Day ${S.day}, ${fmtTime(S.clock)} on the clock.${bestLine}</p>` + stars +
       `<ul>${checks.map(([ok, txt]) => `<li class="${ok ? "ok" : "no"}">${txt}</li>`).join("")}</ul>`;
     say(pass ? "Inspector signed off. Lot is open for business!" : "Inspector left a punch list. See the report.");
     if (pass) { [660, 880, 1100].forEach((f, i) => setTimeout(() => beep(f, 0.18, "triangle"), i * 140)); float(LX + COLS / 2, LY + ROWS / 2, "PASSED", "#5cc27a"); }
@@ -1153,6 +1231,65 @@
     box(x, y, w, h, r, g, shade(col, -0.4));
   }
 
+  // Has this machine finished its part of a cell?
+  function toolDone(m, c) {
+    switch (m.id) {
+      case "exc": return c.cut >= SPEC.cutMin && c.cut <= SPEC.cutMax;
+      case "steel": return c.asp > 0 ? c.aspD >= SPEC.aspDMin : c.base > 0 ? c.baseC >= SPEC.baseCMin : c.sub >= SPEC.subMin;
+      case "pneu": return c.fin >= FIN_MIN;
+      case "spread": return c.base >= SPEC.baseLoose - 0.05;
+      default: return c.asp > 0;
+    }
+  }
+  // Outline the ground the tool will work: amber needs work, green is done.
+  function drawTool(m) {
+    if (TOOL[m.id] && !S.cured) {
+      const hit = footprint(m, ...TOOL[m.id]);
+      if (!hit.size) return;
+      ctx.lineWidth = 2;
+      S.cells.forEach((c, i) => {
+        if (!hit.has(c)) return;
+        const done = toolDone(m, c), x = (LX + i % COLS) * PX, y = (LY + Math.floor(i / COLS)) * PX;
+        rr(x + 2, y + 2, PX - 4, PX - 4, 5);
+        ctx.fillStyle = done ? "rgba(92,194,122,.10)" : "rgba(242,169,59,.12)"; ctx.fill();
+        ctx.strokeStyle = done ? "rgba(92,194,122,.8)" : "rgba(242,169,59,.8)"; ctx.stroke();
+      });
+    } else if (m.id === "stripe" && S.cured) {
+      const [x, y] = nozzle(m);
+      ctx.strokeStyle = ["#8d9096", "#fff", "#6aa5ff"][S.color]; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x * PX, y * PX, 7, 0, 7); ctx.stroke();
+    }
+  }
+  // The truck the current machine needs to visit next, if any.
+  function nextTruck(m) {
+    if (S.cured) return null;
+    if (m.id === "exc") {
+      const full = m.load >= m.cap - 0.01;
+      return full || (m.load > 0.01 && S.cells.every((c) => c.cut >= SPEC.cutMin)) ? "haul" : null;
+    }
+    if (m.id === "spread" && m.load <= 0.01 && S.cells.some((c) => c.base === 0)) return "stone";
+    if (m.id === "paver" && m.load < SPEC.aspLoose && S.cells.some((c) => c.asp === 0)) return "asphalt";
+    return null;
+  }
+  function drawTruckCue() {
+    const k = nextTruck(cur());
+    if (!k || (k === "haul" && S.haul.away > 0)) return;
+    const t = TRUCKS[k], p = 0.5 + 0.5 * Math.sin(S.time * 5), w = 1.15 * PX + 14 + 4 * p, h = 2.5 * PX + 10 + 4 * p;
+    rr(t.x * PX - w / 2, t.y * PX - h / 2, w, h, 10);
+    ctx.strokeStyle = `rgba(255,200,90,${0.55 + 0.45 * p})`; ctx.lineWidth = 3; ctx.stroke();
+  }
+  function drawCar(c) {
+    const [x, y, a] = carPose(c), L = 1.5 * PX, W = 0.56 * PX;
+    ctx.save(); ctx.translate(x * PX, y * PX); ctx.rotate(a);
+    ctx.fillStyle = "rgba(0,0,0,.3)"; rr(-L / 2 + 3, -W / 2 + 4, L, W, 9); ctx.fill();
+    paintBody(-L / 2, -W / 2, L, W, 9, c.color);
+    box(-L * 0.28, -W / 2 + 4, L * 0.5, W - 8, 6, "#24323d");          // windows
+    box(-L * 0.17, -W / 2 + 5, L * 0.26, W - 10, 4, shade(c.color, 0.1)); // roof
+    ctx.fillStyle = "#ffeeb5"; ctx.fillRect(L / 2 - 4, -W / 2 + 4, 3, 6); ctx.fillRect(L / 2 - 4, W / 2 - 10, 3, 6);
+    ctx.fillStyle = carParked(c) ? "#8e2b25" : "#e0483c"; ctx.fillRect(-L / 2 + 1, -W / 2 + 4, 2, 6); ctx.fillRect(-L / 2 + 1, W / 2 - 10, 2, 6);
+    ctx.restore();
+  }
+
   function drawMachine(m, selected) {
     const L = m.len * PX, W = m.wid * PX;
     if (selected) {
@@ -1340,7 +1477,10 @@
 
     blit(paintLayer);
     drawMarkers();
+    drawTool(cur());
+    for (const c of S.cars) drawCar(c);
     for (const [k, t] of Object.entries(TRUCKS)) drawTruck(k, t);
+    drawTruckCue();
     S.machines.forEach((m, i) => { if (i !== S.sel) drawMachine(m, false); });
     drawMachine(cur(), true);
     drawParticles();
@@ -1364,7 +1504,7 @@
 
   // ---------- Panel ----------
   function toolCell(m) {
-    const off = { exc: 1.7, steel: 0.55, pneu: 0, spread: -0.2, paver: -1.05, stripe: 0.55, crew: 0 }[m.id];
+    const off = TOOL[m.id] ? TOOL[m.id][0] : m.id === "stripe" ? 0.55 : 0;
     return cellAt(...local(m, off));
   }
 
@@ -1437,15 +1577,26 @@
     if (fresh.length) beep(784, 0.12, "triangle");
     renderPhases(phases, curIdx);
 
-    setHTML("hint", hintFor(phases, curIdx));
+    setHTML("hint", touchWords(hintFor(phases, curIdx)));
     $("t-grade").textContent = `Grade: ${S.grade ? "on" : "off"}`;
     $("t-color").textContent = `Paint: ${COLOR_NAMES[S.color]}`;
     $("t-overlay").textContent = `Overlay: ${["off", "depth", "compaction", "temp"][S.overlay]}`;
+    crawlButton.classList.toggle("on", keys.slow);
     $("t-pause").textContent = S.paused ? "Resume" : "Pause";
     $("t-mute").textContent = `Sound: ${muted ? "off" : "on"}`;
     $("day").textContent = `Day ${S.day}`;
     $("time").textContent = fmtTime(S.clock);
   }
+
+  const crawlButton = document.querySelector('.touch [data-k="slow"]');
+  const TOUCH = matchMedia("(pointer: coarse)").matches;
+  // Hints name keys; on a touchscreen, name the buttons instead.
+  const TOUCH_WORDS = [
+    [/hold Space/g, "hold Action"], [/press Space/g, "tap Action"], [/ \(Space\)/g, " (Action)"],
+    [/Press V for/g, "Tap Overlay for"], [/Press N to/g, "Tap Cure overnight to"], [/press C for blue paint/g, "tap Paint for blue"],
+    [/Shift to crawl/g, "Tap Crawl to slow down"], [/Press R twice/g, "Tap Restart twice"], [/ \([1-7I]\)/g, ""],
+  ];
+  const touchWords = (t) => (TOUCH ? TOUCH_WORDS.reduce((x, [a, b]) => x.replace(a, b), t) : t);
 
   function hintFor(phases, curIdx) {
     let next = phases[curIdx];
@@ -1495,12 +1646,13 @@
       }
     }
     draw();
+    updateEngine();
     if (panelT <= 0) { updatePanel(); panelT = 0.1; }
     if (saveT <= 0) { save(); saveT = 5; }
     requestAnimationFrame(frame);
   }
   addEventListener("pagehide", save);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { save(); updateEngine(); } });
 
   reset();
   restore();
