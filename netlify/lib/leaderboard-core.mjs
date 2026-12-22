@@ -24,18 +24,19 @@ export function validateEntry(body) {
   return null;
 }
 
-export async function topEntries(store, limit = 25) {
+// The id is what lets a player update their score, so it's never sent to anyone: their own row is flagged `me`.
+export async function topEntries(store, me = '', limit = 25) {
   const { blobs } = await store.list({ prefix: 'p/' });
   const entries = (await Promise.all(blobs.map((b) => store.get(b.key, { type: 'json' })))).filter(Boolean);
   entries.sort((a, b) => b.profit - a.profit || a.updated - b.updated);
-  return { entries: entries.slice(0, limit).map(({ id, name, profit, jobs }) => ({ id, name, profit, jobs })), total: entries.length };
+  return { entries: entries.slice(0, limit).map(({ id, name, profit, jobs }) => ({ name, profit, jobs, me: !!me && id === me })), total: entries.length };
 }
 
 export async function handle(req, store) {
   const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' };
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers });
   try {
-    if (req.method === 'GET') return json(await topEntries(store));
+    if (req.method === 'GET') return json(await topEntries(store, req.headers.get('x-player-id') || ''));
     if (req.method === 'POST') {
       let body;
       try { body = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
@@ -49,7 +50,7 @@ export async function handle(req, store) {
         updated: Date.now(),
       };
       await store.setJSON(`p/${entry.id}`, entry);
-      return json(await topEntries(store));
+      return json(await topEntries(store, entry.id));
     }
     return json({ error: 'Method not allowed' }, 405);
   } catch (e) {

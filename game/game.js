@@ -11,13 +11,15 @@ const CS = 0.5;                    // lot cell size (m)
 const GX = 48, GZ = 28;            // lot cells (24 m x 14 m)
 const LX0 = -12, LZ0 = -7, LX1 = 12, LZ1 = 7;
 const NC = GX * GZ;
-const TARGET_CUT = 0.127;          // 5 in
-const BASE_T = 0.077;              // 3 in of stone
+// Rounded to float32 so they compare equal to what the lot arrays store
+const TARGET_CUT = Math.fround(0.127); // 5 in
+const BASE_T = Math.fround(0.077);     // 3 in of stone
 const ASPH_LOOSE = 0.065;          // 2.5 in loose mat
 const ASPH_DONE = 0.05;            // 2 in compacted
 const IN = 39.37;
 const DONE_AT = 0.97;               // 97% coverage finishes a step (shown as 100%)
 const shownPct = (p) => Math.min(100, Math.floor((p / DONE_AT) * 100));
+const SHOW_MISSED = 0.8;           // past this, spots still to do flash on the map
 const PASS_N = 1;                  // roller passes needed per spot
 
 // The current job's lot, centred inside the 24 x 14 m work grid
@@ -87,7 +89,7 @@ function cellH(c) {
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 const isTouch = matchMedia('(pointer: coarse)').matches;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.6 : 2));
+let resScale = 1; // lowered automatically on slow devices, see tuneResolution()
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -100,6 +102,7 @@ const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 700);
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.6 : 2) * resScale);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.fov = w < h ? 72 : 60;
@@ -230,6 +233,61 @@ function beacon(x, y, z, parent) {
   return b;
 }
 
+// ---------------------------------------------------------------- batching
+// Machines and scenery are built from hundreds of little boxes. bake() merges the ones that
+// share a material and never move relative to each other, so each becomes a single draw call.
+// `moving` lists the groups that animate (they keep their own batch) and meshes to leave alone.
+function mergeMeshes(meshes, toLocalSpace) {
+  let nv = 0, ni = 0;
+  for (const o of meshes) { const g = o.geometry; nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
+  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = new Uint32Array(ni);
+  let v = 0, k = 0;
+  const mat = new THREE.Matrix4();
+  for (const o of meshes) {
+    const g = o.geometry.clone().applyMatrix4(mat.multiplyMatrices(toLocalSpace, o.matrixWorld));
+    const n = g.attributes.position.count;
+    pos.set(g.attributes.position.array, v * 3); nor.set(g.attributes.normal.array, v * 3); uv.set(g.attributes.uv.array, v * 2);
+    if (g.index) for (let i = 0; i < g.index.count; i++) idx[k++] = g.index.array[i] + v;
+    else for (let i = 0; i < n; i++) idx[k++] = i + v;
+    v += n;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
+function bake(root, moving = []) {
+  const keep = new Set(moving);
+  root.updateWorldMatrix(true, true);
+  const batches = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || keep.has(o) || o.children.length) return;
+    let owner = o.parent;
+    while (owner !== root && !keep.has(owner)) owner = owner.parent;
+    const key = `${owner.id}|${o.material.id}|${o.castShadow}|${o.receiveShadow}`;
+    if (!batches.has(key)) batches.set(key, { owner, meshes: [] });
+    batches.get(key).meshes.push(o);
+  });
+  for (const { owner, meshes } of batches.values()) {
+    if (meshes.length < 2) continue;
+    const m = new THREE.Mesh(mergeMeshes(meshes, owner.matrixWorld.clone().invert()), meshes[0].material);
+    m.castShadow = meshes[0].castShadow; m.receiveShadow = meshes[0].receiveShadow;
+    for (const o of meshes) o.removeFromParent();
+    owner.add(m);
+  }
+}
+function bakeMachine(m) {
+  const moving = [];
+  for (const v of Object.values(m)) if (v?.isObject3D && v !== m.g) moving.push(v);
+  for (const w of m.wheels) moving.push(w.g);
+  if (m.drums) moving.push(...m.drums);
+  bake(m.g, moving);
+}
+// free GPU buffers of something that's leaving the scene for good
+function disposeTree(root) { root.traverse((o) => { o.geometry?.dispose(); }); }
+
 // ---------------------------------------------------------------- sky & lights
 {
   const skyGeo = new THREE.SphereGeometry(600, 32, 16);
@@ -301,7 +359,7 @@ const bandGeo = new THREE.CylinderGeometry(0.115, 0.14, 0.1, 12);
 const stakeMat = new THREE.MeshStandardMaterial({ color: 0xc8a06a });
 const flagMat = new THREE.MeshStandardMaterial({ color: 0xff3d7f, side: THREE.DoubleSide });
 function buildLevelDecor() {
-  levelDecor.clear();
+  disposeTree(levelDecor); levelDecor.clear();
   const { x0, x1, z0, z1 } = LV;
   const segs = [];
   for (let x = x0; x < x1; x += 1.2) segs.push([x, z0 - 0.25, Math.min(0.7, x1 - x), 0.08], [x, z1 + 0.17, Math.min(0.7, x1 - x), 0.08]);
@@ -321,6 +379,7 @@ function buildLevelDecor() {
     const c = new THREE.Mesh(coneGeo, M.orange); c.position.set(x, 0, 10.9); c.castShadow = true; levelDecor.add(c);
     const b = new THREE.Mesh(bandGeo, M.white); b.position.set(x, 0.36, 10.9); levelDecor.add(b);
   }
+  bake(levelDecor);
 }
 
 // ---------------------------------------------------------------- lot terrain mesh
@@ -348,6 +407,7 @@ const lotGeo = new THREE.BufferGeometry();
 const lotMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: detailTex, roughness: 0.95 });
 const lotMesh = new THREE.Mesh(lotGeo, lotMat);
 lotMesh.receiveShadow = true;
+lotMesh.frustumCulled = false; // always on screen, and saves refitting its bounds after every edit
 scene.add(lotMesh);
 
 const lin = (hex) => new THREE.Color(hex);
@@ -400,7 +460,6 @@ function rebuildLot() {
   lotGeo.attributes.position.needsUpdate = true;
   lotGeo.attributes.color.needsUpdate = true;
   lotGeo.computeVertexNormals();
-  lotGeo.computeBoundingSphere();
   lotDirty = false;
 }
 function groundH(x, z) {
@@ -576,6 +635,7 @@ const obstacles = []; // static: {x,z,r} circles or {x0,x1,z0,z1} boxes
   js.rotation.y = Math.PI;
   scene.add(js);
   obstacles.push({ x: -17.1, z: 10.6, r: 0.12 }, { x: -14.9, z: 10.6, r: 0.12 });
+  bake(scene, [lotMesh, levelDecor]);
 }
 
 // ---------------------------------------------------------------- particles
@@ -601,19 +661,23 @@ const particles = (() => {
   scene.add(pts);
   const P = [];
   for (let i = 0; i < MAX; i++) P.push({ life: 0, max: 1, x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, s: 0.2, g: 0, r: 1, gg: 1, b: 1, grow: 0, a: 1 });
-  let next = 0;
+  let next = 0, busy = true;
   const cc = new THREE.Color();
   return {
     mat,
     spawn(x, y, z, vx, vy, vz, life, s, color, g = -9, grow = 0, a = 1) {
+      busy = true;
       const p = P[next]; next = (next + 1) % MAX;
       p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.life = p.max = life; p.s = s; p.g = g; p.grow = grow; p.a = a;
       cc.set(color); p.r = cc.r; p.gg = cc.g; p.b = cc.b;
     },
     update(dt) {
+      if (!busy) return;
+      busy = false;
       for (let i = 0; i < MAX; i++) {
         const p = P[i];
         if (p.life <= 0) { alpha[i] = 0; continue; }
+        busy = true;
         p.life -= dt;
         p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
         const gh = groundH(p.x, p.z);
@@ -633,7 +697,7 @@ const particles = (() => {
 
 // ---------------------------------------------------------------- sound
 const Sound = {
-  ctx: null, on: true,
+  ctx: null, on: true, lastT: 0,
   init() {
     if (this.ctx) { this.ctx.resume?.(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -661,9 +725,11 @@ const Sound = {
     this.beepGain = ctx.createGain(); this.beepGain.gain.value = 0;
     this.beep.connect(this.beepGain); this.beepGain.connect(this.master); this.beep.start();
   },
-  update(rpm, work, reversing, t) {
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime, k = this.on ? 1 : 0;
+  // level: engine volume, 0 when there's no machine running (menus, office, results)
+  update(rpm, work, reversing, t, level = 1) {
+    if (!this.ctx || Math.abs(t - this.lastT) < 0.04) return;
+    this.lastT = t;
+    const now = this.ctx.currentTime, k = this.on ? level : 0;
     this.osc1.frequency.setTargetAtTime(42 + rpm * 38 + work * 12, now, 0.15);
     this.osc2.frequency.setTargetAtTime((42 + rpm * 38 + work * 12) / 2, now, 0.15);
     this.filt.frequency.setTargetAtTime(300 + rpm * 500 + work * 300, now, 0.2);
@@ -935,7 +1001,9 @@ function buildDumpTruck(cargoMat, cabMat) {
   for (const s of [-1, 1]) box(0.25, 0.15, 0.05, M.taillight, s * 0.9, -0.2, -2.3, bed, false);
   const cargo = box(2.25, 1.0, 4.3, cargoMat, 0, 0.55, 0, bed, false);
   finishMachine(g);
-  return { g, wheels, bed, cargo };
+  const t = { g, wheels, bed, cargo };
+  bakeMachine(t);
+  return t;
 }
 
 // ---------------------------------------------------------------- Asphalt Care Services truck decals
@@ -1106,14 +1174,14 @@ const input = { x: 0, y: 0, jx: 0, jy: 0, keys: new Set() };
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
     input.jx = dx / max; input.jy = -dy / max;
   };
-  joy.addEventListener('pointerdown', (e) => { id = e.pointerId; joy.setPointerCapture(id); move(e); e.preventDefault(); });
+  joy.addEventListener('pointerdown', (e) => { if (id !== null) return; id = e.pointerId; joy.setPointerCapture(id); move(e); e.preventDefault(); });
   joy.addEventListener('pointermove', (e) => { if (e.pointerId === id) move(e); });
   const end = (e) => { if (e.pointerId !== id) return; id = null; input.jx = input.jy = 0; knob.style.transform = ''; };
-  joy.addEventListener('pointerup', end); joy.addEventListener('pointercancel', end);
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) joy.addEventListener(ev, end);
 
   // drag-to-look on the canvas
   const looks = new Map();
-  canvas.addEventListener('pointerdown', (e) => { looks.set(e.pointerId, { x: e.clientX, y: e.clientY }); canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointerdown', (e) => { skipFinale(); looks.set(e.pointerId, { x: e.clientX, y: e.clientY }); canvas.setPointerCapture(e.pointerId); });
   canvas.addEventListener('pointermove', (e) => {
     const p = looks.get(e.pointerId); if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
@@ -1126,8 +1194,12 @@ const input = { x: 0, y: 0, jx: 0, jy: 0, keys: new Set() };
   canvas.addEventListener('pointerup', lend); canvas.addEventListener('pointercancel', lend);
   canvas.addEventListener('dblclick', () => { G.lookYaw = 0; G.lookPitch = -0.12; G.orbitYaw = 0; G.orbitPitch = 0; });
 
+  // let go of everything, so nothing keeps driving after a menu or a tab switch
+  input.release = () => { id = null; input.jx = input.jy = 0; knob.style.transform = ''; input.keys.clear(); looks.clear(); };
+
   addEventListener('keydown', (e) => {
-    if (e.repeat) { if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts
+    if (e.repeat) { if (G.state === 'play' && ['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault(); return; }
     input.keys.add(e.code);
     if (G.state === 'play') {
       if (e.code === 'Space') { e.preventDefault(); doAction(); }
@@ -1136,9 +1208,15 @@ const input = { x: 0, y: 0, jx: 0, jy: 0, keys: new Set() };
       if (e.code === 'Escape' || e.code === 'KeyP') pause(true);
     } else if (G.state === 'paused' && (e.code === 'Escape' || e.code === 'KeyP')) pause(false);
     else if (G.state === 'card' && (e.code === 'Enter' || e.code === 'Space')) { e.preventDefault(); $('cardGo').click(); }
+    else if (G.state === 'finale' && ['Enter', 'Space', 'Escape'].includes(e.code)) { e.preventDefault(); skipFinale(); }
   });
   addEventListener('keyup', (e) => input.keys.delete(e.code));
-  addEventListener('blur', () => input.keys.clear());
+  addEventListener('blur', input.release);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { input.release(); pause(true); Sound.ctx?.suspend?.(); } else Sound.ctx?.resume?.();
+  });
+  // don't leave a clicked HUD button focused, or Space / Enter would press it again
+  document.addEventListener('click', () => { if (G.state === 'play') document.activeElement?.blur?.(); });
 }
 function readInput() {
   const k = input.keys;
@@ -1215,8 +1293,12 @@ function show(id, on) { $(id).classList.toggle('hidden', !on); }
 function spawnMachine(i) {
   const st = STAGES[i];
   const m = st.build();
+  bakeMachine(m);
   m.x = st.spawn[0]; m.z = st.spawn[1]; m.h = st.spawn[2];
   if (st.key === 'pave') m.z = LV.z0 + 1.5;
+  else m.z = clamp(m.z, LV.z0 + 1.2, LV.z1 - 1.2);
+  // start right at the edge of the lot, however small it is
+  m.x -= Math.sign(m.x) * (LX1 - LV.x1);
   // equipment tier: faster, bigger loads, wider tools
   const tier = G.job?.tiers?.[m.type] || 1;
   const T = TIERS[tier - 1];
@@ -1302,10 +1384,10 @@ function driveMachine(m, dt, ax, ay, locked) {
   if (Math.abs(m.w) < 0.0005 && ax === 0) m.w = 0;
   m.h -= m.w * dt;
   const fx = Math.sin(m.h), fz = Math.cos(m.h);
+  const px = m.x, pz = m.z;
   m.x += fx * m.v * dt; m.z += fz * m.v * dt;
   // collisions
-  const obs = obstacles.concat(dynamicObstacles());
-  for (const o of obs) {
+  for (const list of [obstacles, dynamicObstacles()]) for (const o of list) {
     if (o.r !== undefined) {
       const dx = m.x - o.x, dz = m.z - o.z, d = Math.hypot(dx, dz), min = o.r + m.radius * 0.8;
       if (d < min && d > 0.0001) { m.x = o.x + (dx / d) * min; m.z = o.z + (dz / d) * min; }
@@ -1318,6 +1400,12 @@ function driveMachine(m, dt, ax, ay, locked) {
     }
   }
   m.x = clamp(m.x, -70, 75); m.z = clamp(m.z, -40, 30);
+  // lose speed against obstacles instead of spinning at full throttle (keep a crawl so it can steer off)
+  const went = ((m.x - px) * fx + (m.z - pz) * fz) / dt * Math.sign(m.v);
+  if (went < Math.abs(m.v) * 0.9) {
+    const slow = Math.max(went, m.maxV * 0.25);
+    if (slow < Math.abs(m.v)) m.v += (Math.sign(m.v) * slow - m.v) * Math.min(1, dt * 10);
+  }
   // terrain follow
   const hl = m.len * 0.4, hw = m.wid * 0.4;
   const f = toWorld(m, 0, hl), b = toWorld(m, 0, -hl), l = toWorld(m, hw, 0), r = toWorld(m, -hw, 0);
@@ -1382,7 +1470,6 @@ function nearTruckBed(m) {
 function doBite(m) {
   const p = reachWorld(m);
   let removed = 0;
-  const room = m.cap - m.load;
   forCellsInCircle(p.x, p.z, m.digR, (c) => {
     if (cut[c] < TARGET_CUT) { removed += TARGET_CUT - cut[c]; cut[c] = TARGET_CUT; }
   });
@@ -1392,7 +1479,7 @@ function doBite(m) {
     Sound.burst(0.5, 500, 0.35);
     for (let i = 0; i < 26; i++) particles.spawn(p.x + (Math.random() - 0.5) * 2, 0.1, p.z + (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 1.5, 1 + Math.random() * 2, (Math.random() - 0.5) * 1.5, 0.8 + Math.random() * 0.6, 0.12 + Math.random() * 0.1, 0x6b4d31);
     for (let i = 0; i < 10; i++) particles.spawn(p.x + (Math.random() - 0.5) * 2.5, 0.4, p.z + (Math.random() - 0.5) * 2.5, (Math.random() - 0.5) * 0.6, 0.4 + Math.random() * 0.5, (Math.random() - 0.5) * 0.6, 2 + Math.random(), 0.7, 0xb9a07e, 0, 1.2, 0.35);
-  } else toast('Already at grade here. Move to fresh ground.', 'warn');
+  }
 }
 function doDump(m) {
   const amt = m.load;
@@ -1434,6 +1521,11 @@ function updateHaul(dt) {
 }
 
 // ---------------------------------------------------------------- per-machine work
+// use up material; the last fraction of a cell counts as empty so "out of stone" etc. always fires
+function spend(m, cells) {
+  const left = m.load * m.loadCells - cells;
+  return left < 0.5 ? 0 : left / m.loadCells;
+}
 function workMachine(m, dt, now) {
   const moving = Math.abs(m.v) > 0.12;
   if (m.type === 'excavator') {
@@ -1460,14 +1552,14 @@ function workMachine(m, dt, now) {
     if (m.toolOn && moving && m.load > 0) {
       let used = 0;
       forCellsInRect(m, -0.95 * m.wm, 0.95 * m.wm, 1.1, 1.8, (c) => {
-        if (base[c] < BASE_T && m.load * m.loadCells - used > 0) {
+        if (base[c] < BASE_T - 1e-4 && m.load * m.loadCells - used > 0) {
           const need = (BASE_T - base[c]) / BASE_T;
           const u = Math.min(need, m.load * m.loadCells - used);
           base[c] += u * BASE_T; used += u;
         }
       });
       if (used > 0) {
-        m.load = Math.max(0, m.load - used / m.loadCells);
+        m.load = spend(m, used);
         lotDirty = true;
         if (Math.random() < 0.6) { const p = toWorld(m, (Math.random() - 0.5) * 1.8, 1.9); particles.spawn(p.x, 0.15, p.z, (Math.random() - 0.5) * 0.4, 0.5, (Math.random() - 0.5) * 0.4, 1.5, 0.7, 0xc8c0b0, 0, 1.0, 0.35); }
         if (m.load <= 0) { toast('Out of stone. Refill at the stone pile.', 'warn'); }
@@ -1494,7 +1586,7 @@ function workMachine(m, dt, now) {
         forCellsInRect(m, -1.55 * m.wm, 1.55 * m.wm, -2.3, -1.65, (c) => {
           if (!asph[c] && used < m.load * m.loadCells) { asph[c] = 1; temp[c] = 1; passes[c] = 0; used++; }
         });
-        if (used) { m.load = Math.max(0, m.load - used / m.loadCells); lotDirty = true; if (m.load <= 0) toast('Hopper empty. Load up at the asphalt truck.', 'warn'); }
+        if (used) { m.load = spend(m, used); lotDirty = true; if (m.load <= 0) toast('Hopper empty. Load up at the asphalt truck.', 'warn'); }
       }
       if (Math.random() < 0.5) { const p = toWorld(m, (Math.random() - 0.5) * 3, -2.1); particles.spawn(p.x, 0.4, p.z, 0, 0.5, 0, 2, 0.6, 0xeeeeee, 0, 1.0, 0.18); }
     }
@@ -1528,7 +1620,7 @@ function workMachine(m, dt, now) {
         forCellsInRect(m, -1.65 * m.wm, 1.65 * m.wm, -3.1, -2.4, (c) => {
           if (asph[c] && seal[c] < 1 && used < m.load * m.loadCells) { used += 1 - seal[c]; seal[c] = 1; }
         });
-        if (used) { m.load = Math.max(0, m.load - used / m.loadCells); lotDirty = true; if (m.load <= 0) toast('Tank empty. Refill at the sealer totes.', 'warn'); }
+        if (used) { m.load = spend(m, used); lotDirty = true; if (m.load <= 0) toast('Tank empty. Refill at the sealer totes.', 'warn'); }
       }
       for (let i = 0; i < 3; i++) { const p = toWorld(m, (Math.random() - 0.5) * 3.2, -2.65); particles.spawn(p.x, 0.32, p.z, (Math.random() - 0.5) * 0.3, -0.4, (Math.random() - 0.5) * 0.3, 0.35, 0.1, 0x111111, -4); }
     }
@@ -1545,6 +1637,7 @@ function doAction() {
   if (m.type === 'excavator') {
     if (m.anim) return;
     if (m.load > 0.01 && overTruckBed(m)) {
+      m.v = 0;
       m.anim = { seq: DUMP_SEQ, i: 0, t: 0, from: { ...m.pose } };
       return;
     }
@@ -1552,6 +1645,9 @@ function doAction() {
     if (m.load >= m.cap - 0.01) { toast('Bucket full. Swing it over the truck bed.', 'warn'); return; }
     const p = reachWorld(m);
     if (!inLot(p.x, p.z, 0.4)) { toast('Dig inside the orange lot lines.', 'warn'); return; }
+    let fresh = 0;
+    forCellsInCircle(p.x, p.z, m.digR, (c) => { if (cut[c] < TARGET_CUT) fresh++; });
+    if (!fresh) { toast('Already at grade here. Move to fresh ground.', 'warn'); return; }
     m.v = 0;
     m.anim = { seq: DIG_SEQ, i: 0, t: 0, from: { ...m.pose } };
     return;
@@ -1621,7 +1717,8 @@ function updateMarker(m) {
 
 // ---------------------------------------------------------------- camera
 let snapCamera = true;
-const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
+const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), camTo = new THREE.Vector3(), lookTo = new THREE.Vector3();
+const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 function updateCamera(dt, now) {
   const m = G.machine;
   if (G.state === 'title' || G.state === 'loading' || G.state === 'office') {
@@ -1632,20 +1729,23 @@ function updateCamera(dt, now) {
   }
   if (G.state === 'finale' || G.state === 'results') {
     const t = (G.finale?.t ?? 0) * 0.12 + 0.6;
-    const tp = new THREE.Vector3(Math.sin(t) * 26, 17, Math.cos(t) * 22);
-    camera.position.lerp(tp, Math.min(1, dt * 1.5));
-    camera.lookAt(0, 0, 0);
+    camera.position.lerp(camTo.set(Math.sin(t) * 26, 17, Math.cos(t) * 22), Math.min(1, dt * 1.5));
+    camera.lookAt(camLook.lerp(lookTo.set(0, 0, 0), Math.min(1, dt * 2)));
     return;
   }
   if (!m) return;
+  // drift the view back to straight ahead while driving
+  if (Math.abs(m.v) > 0.3 && now - G.lastLook > 2500) {
+    const k = 1 - Math.min(1, dt * 1.5);
+    G.lookYaw = wrapPi(G.lookYaw) * k; G.orbitYaw = wrapPi(G.orbitYaw) * k;
+  }
   if (G.view === 'cab') {
-    // drift look back to straight ahead while driving
-    if (Math.abs(m.v) > 0.3 && now - G.lastLook > 2500) { G.lookYaw *= 1 - Math.min(1, dt * 1.5); }
     m.g.updateMatrixWorld();
     const p = m.cab.clone().applyMatrix4(m.g.matrixWorld);
     const yaw = m.h + G.lookYaw, pitch = G.lookPitch;
     camera.position.copy(p);
-    camera.lookAt(p.x + Math.sin(yaw) * Math.cos(pitch), p.y + Math.sin(pitch), p.z + Math.cos(yaw) * Math.cos(pitch));
+    camLook.set(p.x + Math.sin(yaw) * Math.cos(pitch), p.y + Math.sin(pitch), p.z + Math.cos(yaw) * Math.cos(pitch));
+    camera.lookAt(camLook);
     snapCamera = false;
     return;
   }
@@ -1654,10 +1754,10 @@ function updateCamera(dt, now) {
   const d = m.chaseDist;
   const el = Math.PI / 4 + G.orbitPitch;
   const tx = m.x - Math.sin(yaw) * Math.cos(el) * d, tz = m.z - Math.cos(yaw) * Math.cos(el) * d, ty = m.y + Math.sin(el) * d + 0.5;
-  const look = new THREE.Vector3(m.x + Math.sin(m.h) * 1.2, m.y + 0.8, m.z + Math.cos(m.h) * 1.2);
+  const look = lookTo.set(m.x + Math.sin(m.h) * 1.2, m.y + 0.8, m.z + Math.cos(m.h) * 1.2);
   if (snapCamera) { camPos.set(tx, ty, tz); camLook.copy(look); snapCamera = false; }
   const k = 1 - Math.exp(-dt * 5);
-  camPos.lerp(new THREE.Vector3(tx, ty, tz), k);
+  camPos.lerp(camTo.set(tx, ty, tz), k);
   camLook.lerp(look, 1 - Math.exp(-dt * 8));
   camera.position.copy(camPos);
   camera.lookAt(camLook);
@@ -1673,7 +1773,8 @@ const MAPX0 = -26, MAPX1 = 26, MAPZ0 = -15, MAPZ1 = 14;
 function drawMinimap() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = mm.clientWidth, H = mm.clientHeight;
-  if (mm.width !== W * dpr) { mm.width = W * dpr; mm.height = H * dpr; }
+  const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
+  if (mm.width !== pw || mm.height !== ph) { mm.width = pw; mm.height = ph; }
   const ctx = mctx;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const sx = W / (MAPX1 - MAPX0), sz = H / (MAPZ1 - MAPZ0);
@@ -1687,12 +1788,14 @@ function drawMinimap() {
   ctx.fillStyle = '#cdbf9f'; ctx.fillRect(X(-13), Z(-30), X(13) - X(-13), Z(-19.6) - Z(-30));
   // lot cells
   const d = lotData.data;
+  const showMissed = G.state === 'play' && G.progress > SHOW_MISSED && !G.reached;
+  const blink = Math.sin(performance.now() / 160) > -0.3;
   for (let c = 0; c < NC; c++) {
     tmpC.setRGB(cellCol[c * 3], cellCol[c * 3 + 1], cellCol[c * 3 + 2]);
     tmpC.convertLinearToSRGB();
     d[c * 4] = tmpC.r * 255; d[c * 4 + 1] = tmpC.g * 255; d[c * 4 + 2] = tmpC.b * 255; d[c * 4 + 3] = 255;
     if (!STAGES[G.stage] || G.state !== 'play') continue;
-    if (!STAGES[G.stage].done(c)) { /* keep */ } else if (G.stage < 4) { d[c * 4] = d[c * 4] * 0.8 + 40; d[c * 4 + 1] = d[c * 4 + 1] * 0.8 + 50; d[c * 4 + 2] *= 0.8; }
+    if (!STAGES[G.stage].done(c)) { if (showMissed && blink && active[c]) { d[c * 4] = 255; d[c * 4 + 1] = 90; d[c * 4 + 2] = 20; } } else if (G.stage < 4) { d[c * 4] = d[c * 4] * 0.8 + 40; d[c * 4 + 1] = d[c * 4 + 1] * 0.8 + 50; d[c * 4 + 2] *= 0.8; }
   }
   lctx.putImageData(lotData, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1734,7 +1837,7 @@ const ui = {
 function compass(h) {
   const deg = ((Math.atan2(Math.sin(h), -Math.cos(h)) * 180) / Math.PI + 360) % 360;
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return `${dirs[Math.round(deg / 45) % 8]} ${Math.round(deg)}°`;
+  return `${dirs[Math.round(deg / 45) % 8]} ${Math.round(deg) % 360}°`;
 }
 function cellUnder(m) {
   if (m.type === 'excavator') { const p = reachWorld(m); return cellAt(p.x, p.z); }
@@ -1742,22 +1845,25 @@ function cellUnder(m) {
   const p = toWorld(m, 0, lz);
   return cellAt(p.x, p.z);
 }
+// only touch the page when a value really changed
+function setText(el, v) { if (el.shown !== v) { el.shown = v; el.textContent = v; } }
+function setWidth(el, v) { if (el.shownW !== v) { el.shownW = v; el.style.width = v; } }
 function updateHUD() {
   const m = G.machine;
   const st = STAGES[G.stage];
-  ui.stageChip.textContent = `STEP ${G.stepIdx + 1}/${G.job.steps.length}`;
-  ui.stageName.textContent = st.name;
-  ui.clock.textContent = fmtTime(G.time);
+  setText(ui.stageChip, `STEP ${G.stepIdx + 1}/${G.job.steps.length}`);
+  setText(ui.stageName, st.name);
+  setText(ui.clock, fmtTime(G.time));
   const pct = G.reached ? 100 : shownPct(G.progress);
-  ui.fill.style.width = `${pct}%`;
+  setWidth(ui.fill, `${pct}%`);
   ui.fill.classList.toggle('done', G.reached);
-  ui.pct.textContent = G.reached ? '100% · DONE' : `${pct}%`;
-  ui.objective.textContent = st.objective;
-  ui.speed.textContent = `${(Math.abs(m.v) * 2.237).toFixed(1)} mph`;
-  ui.head.textContent = compass(m.h);
-  ui.loadLabel.textContent = `${m.loadLabel} ${Math.round((m.load / m.cap) * 100)}%`;
+  setText(ui.pct, G.reached ? '100% · DONE' : `${pct}%`);
+  setText(ui.objective, st.objective);
+  setText(ui.speed, `${(Math.abs(m.v) * 2.237).toFixed(1)} mph`);
+  setText(ui.head, compass(m.h));
+  setText(ui.loadLabel, `${m.loadLabel} ${Math.round((m.load / m.cap) * 100)}%`);
   const lf = m.load / m.cap;
-  ui.loadFill.style.width = `${Math.round(lf * 100)}%`;
+  setWidth(ui.loadFill, `${Math.round(lf * 100)}%`);
   ui.loadFill.classList.toggle('low', m.type !== 'excavator' && lf < 0.2);
   // under-tool reading
   const c = cellUnder(m);
@@ -1769,15 +1875,15 @@ function updateHUD() {
     else if (m.type === 'roller') read = asph[c] ? `${passes[c] >= PASS_N ? 'Rolled' : 'Needs rolling'} · ${Math.round(140 + temp[c] * 160)}°F` : 'No asphalt';
     else if (m.type === 'sealer') read = seal[c] > 0.5 ? 'Sealed' : asph[c] ? 'Needs sealer' : 'No asphalt';
   }
-  ui.readLabel.textContent = m.type === 'excavator' ? 'UNDER BUCKET' : 'UNDER TOOL';
-  ui.read.textContent = read;
+  setText(ui.readLabel, m.type === 'excavator' ? 'UNDER BUCKET' : 'UNDER TOOL');
+  setText(ui.read, read);
   const [label, sub, disabled, on] = actionLabel(m);
-  ui.actionLabel.textContent = label;
-  ui.actionSub.textContent = sub;
+  setText(ui.actionLabel, label);
+  setText(ui.actionSub, sub);
   ui.action.classList.toggle('disabled', !!disabled);
   ui.action.classList.toggle('on', !!on);
   ui.next.classList.add('hidden');
-  ui.next.textContent = isLastStep() ? 'FINISH JOB ▶' : 'NEXT STAGE ▶';
+  setText(ui.next, isLastStep() ? 'FINISH JOB ▶' : 'NEXT STAGE ▶');
   // contextual hint
   let hint = '';
   if (m.type === 'excavator') {
@@ -1823,6 +1929,7 @@ function beginStage(i) {
   spawnMachine(i);
   updateSupplies();
   if (i === 0) { haul.cap = 5 * G.machine.cap; haul.x = 2; haul.state = 'parked'; haul.load = 0; haul.v = 0; haul.count = 0; }
+  checkpoint(G.stepIdx);
   showCard(i);
 }
 function nextStage() {
@@ -1857,16 +1964,26 @@ function buildCar(color) {
   box(1.62, 0.45, 2.0, M.glass, 0, 1.12, -0.2, g, false);
   for (const sx of [-1, 1]) for (const z of [1.35, -1.35]) cyl(0.33, 0.24, M.rubber, sx * 0.85, 0.33, z, 'x', g, 14);
   for (const s of [-1, 1]) box(0.3, 0.12, 0.04, M.headlight, s * 0.6, 0.65, 2.11, g, false);
+  bake(g);
+  g.userData.paint = paint;
   return g;
 }
+function clearFinale() {
+  disposeTree(finaleGroup);
+  for (const car of G.finale?.cars ?? []) car.userData.paint.dispose();
+  finaleGroup.clear();
+}
+function skipFinale() { if (G.state === 'finale' && G.finale.t > 1) showResults(); }
 function startFinale() {
+  checkpoint(G.job.steps.length); // the work is done: closing the page now must not lose the pay
   G.state = 'finale';
+  input.release();
   show('hud', false);
   marker.visible = false;
   setHint('');
-  finaleGroup.clear();
+  clearFinale();
   const items = [];
-  const y = ASPH_DONE + 0.004;
+  const y = 0.008; // finished blacktop ends up level with the ground around it
   const { x0, x1, z0, z1 } = LV;
   const W = x1 - x0, D = z1 - z0;
   const depth = Math.min(5.3, D * 0.36);
@@ -1901,16 +2018,16 @@ function startFinale() {
   slots.slice(0, 6).forEach(([x, side], i) => {
     const car = buildCar(colors[i % colors.length]);
     const zStall = side < 0 ? z0 + 0.3 + depth / 2 : z1 - 0.3 - depth / 2;
-    car.userData = { x, zStall, side, delay: 3.2 + i * 0.6 };
+    car.userData = { ...car.userData, x, zStall, side, delay: 3.2 + i * 0.6 };
     car.rotation.y = side < 0 ? Math.PI : 0;
     car.visible = false;
-    car.position.set(x, ASPH_DONE, (z0 + z1) / 2);
+    car.position.set(x, 0.002, (z0 + z1) / 2);
     car.scale.setScalar(depth < 4.5 ? 0.85 : 1);
     finaleGroup.add(car);
     cars.push(car);
   });
   G.finale = { t: 0, items, cars, shown: 0 };
-  toast('Lot sealed! The striping crew is laying out the stalls.', 'good', 3.5);
+  toast('Lot finished! The striping crew is laying out the stalls. Tap to skip.', 'good', 3.5);
 }
 function updateFinale(dt) {
   const F = G.finale;
@@ -1946,9 +2063,10 @@ function showResults() {
   const net = payout - G.jobRent;
   $('invoice').innerHTML = `<div class="line"><span>INVOICE · ${job.client}</span><span>#${1000 + job.id}</span></div>
     <div class="line"><span>${job.type} (${job.w} × ${job.d} m)</span><span>${money(job.pay)}</span></div>
-    <div class="line"><span>Quality adjustment (${score}%)</span><span>${qAdj < 0 ? '−' + money(-qAdj) : money(qAdj)}</span></div>
+    <div class="line"><span>Quality adjustment (${score}%)</span><span>${money(qAdj)}</span></div>
     <div class="line"><span>Equipment rental</span><span>${G.jobRent ? '−' + money(G.jobRent) : '$0'}</span></div>
-    <div class="line total"><span>NET PROFIT</span><span>${net < 0 ? '−' + money(-net) : money(net)}</span></div>`;
+    <div class="line total"><span>NET PROFIT</span><span>${money(net)}</span></div>`;
+  delete C.active;
   C.cash += payout - G.jobRent;
   C.jobsDone++;
   C.earned += net;
@@ -1963,7 +2081,7 @@ function showResults() {
 }
 
 // ---------------------------------------------------------------- career: jobs, equipment, money
-const money = (v) => `$${Math.round(v).toLocaleString()}`;
+const money = (v) => `${Math.round(v) < 0 ? '−' : ''}$${Math.abs(Math.round(v)).toLocaleString()}`;
 const STAGE_MACHINE = ['excavator', 'skid', 'paver', 'roller', 'sealer'];
 const MACHINES = {
   sealer: { name: 'Sealcoat truck', price: 5500, what: 'Seal coating' },
@@ -2027,17 +2145,20 @@ function refillBoard() {
 }
 const newPlayerId = () => (crypto.randomUUID ? crypto.randomUUID() : 'p-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
 const defaultCompany = () => `Paving Crew ${1000 + Math.floor(Math.random() * 9000)}`;
+function readSave() { try { return JSON.parse(localStorage.getItem(CAREER_KEY) || 'null'); } catch (e) { return null; } }
 function newCareer() {
-  const company = C?.company || defaultCompany();
+  const company = (C || readSave())?.company || defaultCompany();
   // every new career is a fresh leaderboard entry; the old one stays on the board
   C = { v: 2, cash: START_CASH, owned: {}, jobsDone: 0, earned: 0, day: 1, nextId: 1, board: [], playerId: newPlayerId(), company };
   refillBoard();
   saveCareer();
 }
 function loadCareer() {
-  try { C = JSON.parse(localStorage.getItem(CAREER_KEY) || 'null'); } catch (e) { C = null; }
+  C = readSave() || C; // keep the one in memory if the browser blocks storage
   if (!C || !Array.isArray(C.board)) newCareer();
   else if (C.v !== 2) { C.v = 2; C.board = []; refillBoard(); saveCareer(); } // older saves: refresh the board with the new job mix
+  C.owned ??= {};
+  if (!Array.isArray(C.active?.job?.steps)) delete C.active;
   if (!C.playerId) { C.playerId = newPlayerId(); C.company = C.company || defaultCompany(); saveCareer(); }
 }
 function saveCareer() { try { localStorage.setItem(CAREER_KEY, JSON.stringify(C)); } catch (e) { /* storage unavailable */ } }
@@ -2049,7 +2170,7 @@ async function lbRequest(opts) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 8000);
   try {
-    const r = await fetch(LB_URL, { ...opts, signal: ctl.signal, headers: { 'content-type': 'application/json' } });
+    const r = await fetch(LB_URL, { ...opts, signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-player-id': C?.playerId || '' } });
     const ct = r.headers.get('content-type') || '';
     if (!r.ok || !ct.includes('json')) throw new Error('unavailable');
     const data = await r.json();
@@ -2067,14 +2188,15 @@ function submitScore() {
 }
 const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 function renderLeaderboard() {
-  const mine = C.playerId;
+  // a late reply re-renders this tab: don't throw away a name that's being typed
+  const old = $('companyName'), typing = old && document.activeElement === old ? old.value : null;
   let list;
   if (lbStatus === 'loading' && !lbData) list = '<p class="muted">Loading the leaderboard…</p>';
   else if (lbStatus === 'offline' && !lbData) list = '<p class="muted">The leaderboard is offline here. It works on the game\'s website (the Netlify version).</p>';
   else if (!lbData.entries.length) list = '<p class="muted">No scores yet. Finish a job to be the first on the board!</p>';
   else {
-    const inTop = lbData.entries.some((e) => e.id === mine);
-    list = `<ol class="lb-list">${lbData.entries.map((e, i) => `<li class="${e.id === mine ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(e.name)}${e.id === mine ? ' <i>(you)</i>' : ''}</span><span class="jb">${e.jobs} job${e.jobs === 1 ? '' : 's'}</span><span class="pf">${money(e.profit)}</span></li>`).join('')}</ol>
+    const inTop = lbData.entries.some((e) => e.me);
+    list = `<ol class="lb-list">${lbData.entries.map((e, i) => `<li class="${e.me ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(e.name)}${e.me ? ' <i>(you)</i>' : ''}</span><span class="jb">${e.jobs} job${e.jobs === 1 ? '' : 's'}</span><span class="pf">${money(e.profit)}</span></li>`).join('')}</ol>
       <p class="muted">${lbData.total} compan${lbData.total === 1 ? 'y' : 'ies'} on the board${inTop || !C.jobsDone ? '' : ` · you: ${money(C.earned)} profit`}</p>`;
   }
   $('boardTab').innerHTML = `<div class="lb-head">GLOBAL LEADERBOARD · TOTAL PROFIT</div>
@@ -2083,6 +2205,7 @@ function renderLeaderboard() {
     <p class="muted left">Your total profit is posted after every job you finish.</p>
     ${list}
     <button id="lbRefresh" class="ghost-btn">REFRESH</button>`;
+  if (typing !== null) { const n = $('companyName'); n.value = typing; n.focus(); }
   $('saveName').addEventListener('click', () => {
     const v = $('companyName').value.replace(/[<>]/g, '').trim().slice(0, 24);
     if (!v) return;
@@ -2149,7 +2272,7 @@ function renderOffice() {
         </div></div>`;
     }).join('') + '<p class="muted">Upgrades trade in your old machine at half its price. Higher tiers drive faster, carry more and cover more ground per pass.</p>';
     for (const b of $('garageTab').querySelectorAll('[data-buy]')) b.addEventListener('click', () => buyMachine(b.dataset.buy));
-    for (const b of $('garageTab').querySelectorAll('[data-sell]')) b.addEventListener('click', () => sellMachine(b.dataset.sell, b));
+    for (const b of $('garageTab').querySelectorAll('[data-sell]')) b.addEventListener('click', () => confirmTap(b, 'TAP TO CONFIRM', () => sellMachine(b.dataset.sell)));
   }
 }
 function buyMachine(type) {
@@ -2161,8 +2284,7 @@ function buyMachine(type) {
   saveCareer(); Sound.chime([523, 784]);
   renderOffice();
 }
-function sellMachine(type, btn) {
-  if (btn && btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'TAP TO CONFIRM'; return; }
+function sellMachine(type) {
   C.cash += resale(type, C.owned[type]);
   delete C.owned[type];
   saveCareer(); Sound.click();
@@ -2195,6 +2317,19 @@ function renderJobDetail() {
   for (const b of $('jobDetail').querySelectorAll('[data-buyj]')) b.addEventListener('click', () => { buyMachine(b.dataset.buyj); });
   $('jdStart').addEventListener('click', () => { if (ready) takeJob(j, need); });
 }
+// Remember the job at the start of every step, so a closed tab or a phone call doesn't wipe it.
+function checkpoint(stepIdx) {
+  let heat = 0;
+  for (let c = 0; c < NC; c++) if (active[c]) heat += temp[c];
+  C.active = { job: G.job, jobRent: G.jobRent, stepIdx, time: G.time, coverage: G.coverage, rollQ: G.rollQ, heat: heat / NA };
+  saveCareer();
+}
+function resumeJob() {
+  const a = C.active;
+  G.job = a.job; G.jobRent = a.jobRent;
+  startJob(a);
+  toast('Picking up where you left off.', 'good', 2.6);
+}
 function takeJob(job, need) {
   G.job = { ...job, tiers: {}, rented: {} };
   let rent = 0;
@@ -2211,6 +2346,8 @@ function takeJob(job, need) {
 function abandonJob() {
   const fee = G.jobRent || 0;
   C.cash -= fee;
+  C.earned -= fee; // it's a real loss, so it counts against total profit too
+  delete C.active;
   resetJob();
   G.job = null; G.jobRent = 0;
   C.day++;
@@ -2222,16 +2359,16 @@ function abandonJob() {
 // ---------------------------------------------------------------- reset / start
 function resetJob() {
   resetLot();
-  for (const p of G.parked) scene.remove(p.g);
+  for (const p of G.parked) { scene.remove(p.g); disposeTree(p.g); }
   G.parked = [];
-  if (G.machine) scene.remove(G.machine.g);
+  if (G.machine) { scene.remove(G.machine.g); disposeTree(G.machine.g); }
   G.machine = null;
-  finaleGroup.clear();
+  clearFinale();
   G.finale = null;
   G.time = 0; G.coverage = []; G.rollQ = 0;
   haul.x = 2; haul.state = 'parked'; haul.load = 0; haul.count = 0;
 }
-function startJob() {
+function startJob(saved = null) {
   const job = G.job;
   applyLot(job.w, job.d);
   resetJob();
@@ -2246,36 +2383,57 @@ function startJob() {
   setClientSign(job.client);
   show('title', false); show('results', false); show('pause', false);
   G.stepIdx = 0;
-  beginStage(first);
+  if (saved) {
+    G.time = saved.time; G.coverage = saved.coverage; G.rollQ = saved.rollQ; G.stepIdx = saved.stepIdx;
+    for (const st of job.steps.slice(0, saved.stepIdx)) {
+      for (let c = 0; c < NC; c++) if (active[c]) { STAGES[st].fill(c); if (st === 2) temp[c] = saved.heat; }
+      G.stage = st;
+      parkMachine(spawnMachine(st));
+      G.machine = null;
+    }
+    updateSupplies();
+    if (G.stepIdx >= job.steps.length) { startFinale(); return; }
+  }
+  beginStage(job.steps[G.stepIdx]);
 }
 function pause(on) {
-  if (on && G.state === 'play') { G.state = 'paused'; show('pause', true); }
+  if (on && G.state === 'play') { G.state = 'paused'; input.release(); show('pause', true); }
   else if (!on && G.state === 'paused') { G.state = 'play'; show('pause', false); }
 }
 function bestLine() {
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(CAREER_KEY) || 'null'); } catch (e) { /* ignore */ }
-  $('bestLine').textContent = saved && saved.jobsDone ? `Saved career: ${money(saved.cash)} cash · ${saved.jobsDone} jobs done` : '';
-  $('startBtn').textContent = saved && saved.jobsDone ? 'CONTINUE CAREER' : 'START CAREER';
+  const saved = readSave() || C;
+  $('bestLine').textContent = saved && (saved.jobsDone || saved.active) ? `Saved career: ${money(saved.cash)} cash · ${saved.jobsDone} job${saved.jobsDone === 1 ? '' : 's'} done${saved.active ? ` · in progress: ${saved.active.job.client}` : ''}` : '';
+  $('startBtn').textContent = saved?.active ? 'RESUME JOB' : saved?.jobsDone ? 'CONTINUE CAREER' : 'START CAREER';
 }
 
-$('startBtn').addEventListener('click', () => { Sound.init(); loadCareer(); openOffice('jobs'); });
-$('newCareerBtn').addEventListener('click', () => {
-  const b = $('newCareerBtn');
-  if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'TAP AGAIN: THIS ERASES YOUR SAVE'; return; }
-  b.dataset.confirm = ''; b.textContent = 'NEW CAREER';
-  Sound.init(); newCareer(); openOffice('jobs');
+$('startBtn').addEventListener('click', () => { Sound.init(); loadCareer(); if (C.active) resumeJob(); else openOffice('jobs'); });
+// two-tap confirm for anything that can't be undone; backs off by itself after a few seconds
+function confirmTap(b, warning, run) {
+  if (b.confirmTimer) { clearTimeout(b.confirmTimer); b.confirmTimer = 0; b.textContent = b.label; run(); return; }
+  b.label = b.textContent; b.textContent = warning;
+  b.confirmTimer = setTimeout(() => { b.confirmTimer = 0; b.textContent = b.label; }, 3500);
+}
+$('newCareerBtn').addEventListener('click', (e) => {
+  const go = () => { Sound.init(); newCareer(); openOffice('jobs'); };
+  if (readSave() || C) confirmTap(e.currentTarget, 'TAP AGAIN: THIS ERASES YOUR SAVE', go); else go();
 });
 for (const b of document.querySelectorAll('#officeTabs button')) b.addEventListener('click', () => { detailJob = null; officeTab = b.dataset.tab; Sound.click(); if (officeTab === 'board') loadLeaderboard(); renderOffice(); });
-$('newDayBtn').addEventListener('click', () => { C.day++; C.board = C.board.slice(0, 2); refillBoard(); saveCareer(); Sound.click(); renderOffice(); });
+$('newDayBtn').addEventListener('click', () => { detailJob = null; C.day++; C.board = C.board.slice(0, 2); refillBoard(); saveCareer(); Sound.click(); renderOffice(); });
 $('officeMenuBtn').addEventListener('click', () => { show('office', false); G.state = 'title'; bestLine(); show('title', true); });
 $('cardGo').addEventListener('click', () => { Sound.init(); show('card', false); G.state = 'play'; snapCamera = true; });
 $('menuBtn').addEventListener('click', () => pause(true));
 $('resumeBtn').addEventListener('click', () => pause(false));
-$('restartBtn').addEventListener('click', () => { show('pause', false); abandonJob(); });
+$('restartBtn').addEventListener('click', (e) => confirmTap(e.currentTarget, G.jobRent ? `TAP AGAIN: YOU OWE ${money(G.jobRent)} RENT` : 'TAP AGAIN TO ABANDON', () => { show('pause', false); abandonJob(); }));
 $('againBtn').addEventListener('click', () => { resetJob(); G.job = null; C.day++; saveCareer(); openOffice('jobs'); });
 $('titleBtn').addEventListener('click', () => { show('results', false); resetJob(); G.job = null; C.day++; saveCareer(); G.state = 'title'; show('hud', false); show('title', true); bestLine(); });
-$('soundBtn').addEventListener('click', () => { Sound.on = !Sound.on; $('soundBtn').textContent = `SOUND: ${Sound.on ? 'ON' : 'OFF'}`; });
+const SOUND_KEY = 'blacktop-sound';
+function setSound(on) {
+  Sound.on = on;
+  $('soundBtn').textContent = `SOUND: ${on ? 'ON' : 'OFF'}`;
+  try { localStorage.setItem(SOUND_KEY, on ? 'on' : 'off'); } catch (e) { /* storage unavailable */ }
+}
+try { if (localStorage.getItem(SOUND_KEY) === 'off') setSound(false); } catch (e) { /* storage unavailable */ }
+$('soundBtn').addEventListener('click', () => setSound(!Sound.on));
 $('fsBtn').addEventListener('click', () => {
   const el = document.documentElement;
   if (document.fullscreenElement) document.exitFullscreen?.();
@@ -2286,10 +2444,33 @@ $('nextBtn').addEventListener('click', nextStage);
 $('actionBtn').addEventListener('pointerdown', (e) => { e.preventDefault(); doAction(); });
 
 // ---------------------------------------------------------------- main loop
-let last = performance.now(), hudT = 0, progT = 0, mapT = 0;
+let last = performance.now(), hudT = 0, progT = 0, mapT = 0, coolT = 0;
+
+// If the device can't keep up, render fewer pixels. If that doesn't help (say the browser is
+// capped at 30 fps to save power), put the resolution back and leave it alone.
+const tune = { t: 0, n: 0, slow: 0, before: 0, off: false };
+function tuneResolution(raw) {
+  if (tune.off || raw > 0.25) return;
+  tune.t += raw; tune.n++;
+  if (tune.t < 1.5) return;
+  const ms = (tune.t / tune.n) * 1000;
+  tune.t = tune.n = 0;
+  if (tune.before) {
+    if (ms > tune.before * 0.92) { resScale = Math.min(1, resScale / 0.8); tune.off = true; resize(); return; }
+    tune.before = 0;
+  }
+  tune.slow = ms > 21 ? tune.slow + 1 : 0;
+  if (tune.slow < 2) return;
+  if (resScale < 0.55) { tune.off = true; return; }
+  tune.slow = 0; tune.before = ms;
+  resScale *= 0.8;
+  resize();
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const raw = Math.max(0, (now - last) / 1000);
+  const dt = Math.min(0.15, raw);
   last = now;
   G.frame++;
   const secs = now / 1000;
@@ -2298,17 +2479,25 @@ function frame(now) {
   if (G.state === 'play') {
     G.time += dt;
     const m = G.machine;
-    const locked = m.type === 'excavator' && !!m.anim;
-    driveMachine(m, dt, input.x, input.y, locked);
-    const work = workMachine(m, dt, secs);
-    updateHaul(dt);
+    // small fixed-size steps, so a slow frame doesn't slow the game down or skip over ground
+    const steps = Math.max(1, Math.ceil(dt / 0.034)), h = dt / steps;
+    let work = 0;
+    for (let i = 0; i < steps && dt > 0; i++) {
+      driveMachine(m, h, input.x, input.y, m.type === 'excavator' && !!m.anim);
+      work = workMachine(m, h, secs);
+      updateHaul(h);
+    }
+    tuneResolution(raw);
     updateMarker(m);
     progT += dt;
     if (progT > 0.25) {
       if (G.stage >= 2) coolMat(progT);
-      if (G.stage === 2 || G.stage === 3) lotDirty = true;
+      coolT += progT;
+      if (coolT > 1 && (G.stage === 2 || G.stage === 3)) { lotDirty = true; coolT = 0; } // the mat fades slowly
       progT = 0;
+      const was = G.progress;
       G.progress = computeProgress();
+      if (was <= SHOW_MISSED && G.progress > SHOW_MISSED && G.progress < DONE_AT) toast('Almost done. Spots still to do flash orange on the map.', '', 3);
       if (!G.reached && G.progress >= DONE_AT) {
         // close enough: finish the last few cells and move on automatically
         G.reached = true;
@@ -2326,8 +2515,7 @@ function frame(now) {
     if (G.state === 'play' && hudT > 0.1) { updateHUD(); hudT = 0; }
     Sound.update(Math.abs(m.v) / m.maxV, work, m.v < -0.15, secs);
   } else {
-    if (G.state === 'card' || G.state === 'paused') Sound.update(0, 0, false, secs);
-    else Sound.update(0, 0, false, secs);
+    Sound.update(0, 0, false, secs, G.state === 'card' ? 0.6 : 0);
     marker.visible = G.state === 'card' && !!G.machine;
     if (G.state === 'card' && G.machine) updateMarker(G.machine);
     if (G.state === 'card' && G.machine) updateHaul(0);
@@ -2345,7 +2533,7 @@ function frame(now) {
   updateCamera(dt, now);
   mapT += dt;
   if (mapT > 0.15 && (G.state === 'play' || G.state === 'card')) { drawMinimap(); mapT = 0; }
-  renderer.render(scene, camera);
+  if (G.state !== 'paused' || G.frame % 10 === 0) renderer.render(scene, camera); // nothing moves while paused
 }
 
 // ---------------------------------------------------------------- boot
@@ -2362,4 +2550,4 @@ $('loading').classList.add('hidden');
 requestAnimationFrame(frame);
 
 // debug hook for automated testing
-window.__game = { get C() { return C; }, active, takeJob, openOffice, G, STAGES, cut, base, asph, passes, seal, nextStage, doAction, toggleView, input, haul };
+window.__game = { get C() { return C; }, active, takeJob, openOffice, G, STAGES, cut, base, asph, passes, seal, renderer, scene, Sound, nextStage, doAction, toggleView, input, haul };

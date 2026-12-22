@@ -33,7 +33,7 @@ A 3D job site simulator in `game/`. You take a parking lot from grass to sealed 
 4. **Roll** with a double-drum roller. One vibratory pass compacts each spot, and hot asphalt compacts best.
 5. **Seal coat** with a sealer truck. Spray the lot and refill at the totes.
 
-Every stage takes one pass per spot, and a step finishes on its own once 97% of the lot is done (shown as 100%). The game credits Asphalt Care Services, LLC, with links to asphaltcareservices.com for real paving work.
+Every stage takes one pass per spot, and a step finishes on its own once 97% of the lot is done (shown as 100%). Near the end of a step, the spots you missed flash orange on the map. The game credits Asphalt Care Services, LLC, with links to asphaltcareservices.com for real paving work.
 
 **Career mode:** you start a paving company with $7,000. Pick jobs from the job board. Bigger lots and jobs with more steps pay more:
 
@@ -46,7 +46,7 @@ Every stage takes one pass per spot, and a step finishes on its own once 97% of 
 | New lot | Dig, base, pave, roll |
 | Full build | Dig, base, pave, roll, seal |
 
-Each job needs the machine for every step. You can **buy** it, or **rent** a Mk I for the job. Rent comes out of the job's pay on the invoice. It costs about 14.4% of the machine's price, more for big lots and less for small ones, so you can take any job from day one. Bought machines can be upgraded to Mk II and Mk III, which drive faster, carry more and have wider tools. Upgrades trade in the old machine at half price. Pay drops by up to 30% for a sloppy job. Bigger and more complex jobs show up as you complete more work. Your career saves in the browser.
+Each job needs the machine for every step. You can **buy** it, or **rent** a Mk I for the job. Rent comes out of the job's pay on the invoice. It costs about 14.4% of the machine's price, more for big lots and less for small ones, so you can take any job from day one. Bought machines can be upgraded to Mk II and Mk III, which drive faster, carry more and have wider tools. Upgrades trade in the old machine at half price. Pay drops by up to 30% for a sloppy job. Bigger and more complex jobs show up as you complete more work. Your career saves in the browser, and so does the job you're on: if the page closes, you resume at the start of the step you were doing.
 
 **Controls:** on a phone, the joystick drives (up forward, down reverse, sideways steers) and the yellow button runs the tool. **CAB / CHASE** switches between the first-person cab view and a 45° chase camera, and you can drag the view to look around. On a keyboard: WASD or arrow keys, Space for the tool, V for the view, Enter for the next stage, Esc to pause.
 
@@ -62,4 +62,4 @@ The leaderboard runs on Netlify:
 - `netlify/lib/leaderboard-core.mjs` holds the validation and ranking logic.
 - `package.json` adds the `@netlify/blobs` dependency, and Netlify installs it on deploy.
 
-The leaderboard only works on the Netlify site. Anywhere else, the tab says it's offline and the rest of the game works normally. Scores are sent by the browser, so a determined player could fake one. The server rejects malformed and impossible values.
+The leaderboard only works on the Netlify site. Anywhere else, the tab says it's offline and the rest of the game works normally. Scores are sent by the browser, so a determined player could fake one. The server rejects malformed and impossible values. Player ids are never sent out, so nobody can overwrite someone else's score.

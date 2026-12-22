@@ -163,6 +163,7 @@ button {
   transition: opacity 0.2s, transform 0.2s;
   text-align: center;
   max-width: 86vw;
+  pointer-events: none;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.good { background: #5fd38a; }
@@ -460,3 +461,9 @@ button:disabled { opacity: 0.4; cursor: default; }
 .lb-list .jb { font-size: 11px; color: var(--muted); }
 .lb-list .pf { font: 800 14px var(--mono); color: #8ee0a9; }
 @media (max-width: 640px) { .tabs button { font-size: 11px; padding: 9px 4px; letter-spacing: 0.03em; } }
+
+/* Blurring the live 3D view behind the HUD costs phones a lot of frame rate */
+@media (pointer: coarse) {
+  :root { --panel: rgba(18, 19, 20, 0.88); }
+  .icon-btn, #jobPanel, .gauge, #viewBtn, .panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
