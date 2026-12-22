@@ -27,6 +27,8 @@ There is no build step. Drag this folder into Netlify, or connect the repo with 
 
 You drive seven machines around a top-down job site. Cut 4–6″ and haul the spoil, proof-roll the subgrade, spread and roll the stone base, pave, and roll the hot mat before it cools (steel drum above 200°F, rubber tires above 160°F). Then cure it overnight, stake the layout, stripe 19 stalls including the blue accessible ones, set the signs and call the inspector.
 
+The job saves automatically in your browser, along with your best time. Mistakes are fixable until the mat cures: backfill a cut that's too deep with the stone spreader, dig out mat that went cold, and cover stray paint with blackout (C).
+
 - `lot-builder/index.html`: page and side panel
 - `lot-builder/style.css`: styling
 - `lot-builder/game.js`: simulation, rendering and controls

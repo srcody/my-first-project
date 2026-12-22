@@ -19,13 +19,15 @@
     breakdownF: 200, finishF: 160, layTemp: 300,
     stripeMin: 0.85,
   };
+  const FIN_MIN = 0.8;                // cells of hot pneumatic rolling for a finished surface
 
   const canvas = document.getElementById("game");
-  const ctx = canvas.getContext("2d");
+  let ctx = canvas.getContext("2d");   // swapped briefly while drawing cached layers
   const $ = (id) => document.getElementById(id);
-  const DPR = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = WW * PX * DPR;
-  canvas.height = WH * PX * DPR;
+  // whole device pixels per cell, so cached cells never leave hairline seams
+  const DPR = Math.round(Math.min(2, window.devicePixelRatio || 1) * PX) / PX;
+  canvas.width = Math.round(WW * PX * DPR);
+  canvas.height = Math.round(WH * PX * DPR);
 
   // ---------- Static layout ----------
   const TRUCKS = {
@@ -139,6 +141,7 @@
 
   // ---------- State ----------
   let S;
+  let paintDirty = true;              // paint layer needs a redraw
 
   function freshCell() {
     return {
@@ -172,16 +175,53 @@
       cured: false,
       night: 0,
       day: 1,
-      time: 0,
+      time: 0,           // animation time
+      clock: 0,          // job clock: starts with the first move, stops on sign-off
+      started: false,
+      passed: false,
+      paused: false,
       log: [],
       lastMsg: {},
+      asks: {},          // pending "press again to confirm" prompts
       parts: [],
       floats: [],
-      doneCount: 0,
+      announced: null,   // phases already called out on the radio
     };
+    paintDirty = true;
     say("Morning. Grass lot, bare dirt underneath. Start with the excavator (1).");
     renderMachineButtons();
     $("report").innerHTML = '<p class="muted">No inspection yet.</p>';
+  }
+
+  // ---------- Saving ----------
+  const SAVE_KEY = "lotBuilder.save.v1", BEST_KEY = "lotBuilder.best", MUTE_KEY = "lotBuilder.muted";
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    remove(k) { try { localStorage.removeItem(k); } catch (e) { /* nothing saved */ } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* saving is optional */ } },
+  };
+  const SAVED = ["cells", "sel", "grade", "color", "overlay", "haul", "stakes", "signs", "cured", "day", "clock", "started", "passed"];
+  const SAVED_MACHINE = ["x", "y", "a", "odo", "load", "tool"];
+
+  function save() {
+    if (!S.started) return;
+    const out = { paint: Array.from(S.paint), machines: S.machines.map((m) => Object.fromEntries(SAVED_MACHINE.map((k) => [k, m[k]]))) };
+    for (const k of SAVED) out[k] = S[k];
+    store.set(SAVE_KEY, JSON.stringify(out));
+  }
+
+  function restore() {
+    try {
+      const d = JSON.parse(store.get(SAVE_KEY));
+      if (!d || d.cells.length !== S.cells.length || d.paint.length !== S.paint.length || d.machines.length !== S.machines.length) return;
+      if (SAVED.some((k) => d[k] === undefined)) return;
+      for (const k of SAVED) S[k] = d[k];
+      S.paint.set(d.paint);
+      S.machines.forEach((m, i) => { for (const k of SAVED_MACHINE) m[k] = d.machines[i][k]; });
+      paintDirty = true;
+      renderMachineButtons();
+      say("Picked up where you left off. Press R twice to start over.");
+    } catch (e) { reset(); }
   }
 
   // ---------- Helpers ----------
@@ -236,7 +276,9 @@
     S.floats.push({ x, y, text, color, life: 1.6 });
   }
 
+  let muted = store.get(MUTE_KEY) === "1";
   function beep(freq = 440, dur = 0.12, type = "square") {
+    if (muted) return;
     try {
       const ac = beep.ac || (beep.ac = new (window.AudioContext || window.webkitAudioContext)());
       const o = ac.createOscillator(), g = ac.createGain();
@@ -274,6 +316,7 @@
 
   addEventListener("keydown", (e) => {
     if (e.target.closest && e.target.closest("input, textarea")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser shortcuts alone
     if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); return; }
     if (e.code === "Space") {
       e.preventDefault();
@@ -283,17 +326,15 @@
     }
     if (e.repeat) return;
     if (/^Digit[1-7]$/.test(e.code)) select(+e.code.slice(5) - 1);
-    else if (e.code === "Tab") { e.preventDefault(); select((S.sel + 1) % S.machines.length); }
-    else if (e.code === "KeyG") { S.grade = !S.grade; say(`Grade control ${S.grade ? "on: cuts stop at 5″, stone stops at 3″ loose" : "off: watch your depth"}.`); }
+    else if (e.code === "Tab") { e.preventDefault(); select((S.sel + (e.shiftKey ? S.machines.length - 1 : 1)) % S.machines.length); }
+    else if (e.code === "KeyG") toggleGrade();
     else if (e.code === "KeyC") toggleColor();
-    else if (e.code === "KeyV") { S.overlay = (S.overlay + 1) % 4; say(`Overlay: ${["off", "cut depth", "compaction", "mat temperature"][S.overlay]}.`); }
+    else if (e.code === "KeyV") cycleOverlay();
+    else if (e.code === "KeyP") togglePause();
+    else if (e.code === "KeyM") toggleMute();
     else if (e.code === "KeyN") cure();
     else if (e.code === "KeyI") inspect();
-    else if (e.code === "KeyR") {
-      const now = performance.now();
-      if (now - (S.restartAsk || 0) < 2500) reset();
-      else { S.restartAsk = now; say("Press R again to restart the job from bare grass."); }
-    }
+    else if (e.code === "KeyR") askRestart();
   });
   addEventListener("keyup", (e) => {
     if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false;
@@ -316,8 +357,43 @@
     b.addEventListener("pointercancel", up);
   });
 
-  $("cure").addEventListener("click", cure);
-  $("inspect").addEventListener("click", inspect);
+  document.querySelector(".touch").addEventListener("contextmenu", (e) => e.preventDefault());
+
+  // Buttons give focus back so Space and Enter keep going to the machine.
+  const onClick = (id, fn) => $(id).addEventListener("click", () => { fn(); $(id).blur(); });
+  onClick("cure", cure);
+  onClick("inspect", inspect);
+  onClick("t-grade", toggleGrade);
+  onClick("t-color", toggleColor);
+  onClick("t-overlay", cycleOverlay);
+  onClick("t-pause", togglePause);
+  onClick("t-mute", toggleMute);
+  onClick("t-restart", askRestart);
+
+  function toggleGrade() {
+    S.grade = !S.grade;
+    say(`Grade control ${S.grade ? "on: cuts stop at 5″, stone stops at 3″ loose" : "off: watch your depth"}.`);
+  }
+  function cycleOverlay() {
+    S.overlay = (S.overlay + 1) % 4;
+    say(`Overlay: ${["off", "cut depth", "compaction", "mat temperature"][S.overlay]}.`);
+  }
+  function togglePause() { S.paused = !S.paused; }
+  function toggleMute() {
+    muted = !muted;
+    store.set(MUTE_KEY, muted ? "1" : "0");
+    say(`Sound ${muted ? "off" : "on"}.`);
+  }
+  // True on the second press within a few seconds.
+  function confirmTwice(key, text, ms) {
+    const now = performance.now();
+    if (now - (S.asks[key] ?? -1e9) < ms) { delete S.asks[key]; return true; }
+    S.asks[key] = now; say(text);
+    return false;
+  }
+  function askRestart() {
+    if (confirmTwice("restart", "Press Restart (R) again to start over from bare grass.", 2500)) { store.remove(SAVE_KEY); reset(); }
+  }
 
   function select(i) {
     if (i === S.sel) return;
@@ -336,17 +412,21 @@
       b.addEventListener("click", () => select(+b.dataset.i)));
   }
 
+  const COLOR_NAMES = ["blackout", "white", "blue"];
   function toggleColor() {
-    S.color = S.color === 1 ? 2 : 1;
-    say(`Striper loaded with ${S.color === 1 ? "white" : "blue"} paint.`);
+    S.color = (S.color + 1) % 3;
+    say(S.color ? `Striper loaded with ${COLOR_NAMES[S.color]} paint.` : "Striper loaded with blackout. Drive over stray paint to cover it.");
   }
 
   // Single-press actions: loading/unloading at trucks and tool toggles.
   function pressAction() {
+    if (S.paused) return;
     const m = cur();
     switch (m.id) {
       case "exc":
-        if (near(m, TRUCKS.haul, 2.8) && m.load > 0) dumpSpoil(m);
+        if (!near(m, TRUCKS.haul, 2.8)) break;
+        if (m.load > 0) dumpSpoil(m);
+        else say("Bucket's empty. Pull away from the truck to dig.", "empty");
         break;
       case "spread":
         if (near(m, TRUCKS.stone)) {
@@ -356,7 +436,7 @@
         }
         break;
       case "paver":
-        if (near(m, TRUCKS.asphalt)) {
+        if (near(m, TRUCKS.asphalt) && m.load < m.cap - 0.01) {
           if (S.cured) { say("Paving is done. The plant has closed out the job.", "plant"); break; }
           m.load = m.cap; beep(330); say("Hot mix in the hopper at 300°F.");
           puff(TRUCKS.asphalt.x + 0.6, TRUCKS.asphalt.y, 18, { color: "235,235,235", kind: "steam", life: 1.4, speed: 0.3, vy: -0.4 });
@@ -373,7 +453,7 @@
         if (!S.cured) { say("Fresh mat. Stripe after it cures overnight (N).", "nostripe"); break; }
         if (S.stakes.some((s) => !s)) { say("Layout isn't staked yet. Walk the crew (7) to the amber beacons.", "nostake"); break; }
         m.tool = !m.tool; beep(m.tool ? 500 : 380, 0.05, "triangle");
-        say(`Spray ${m.tool ? "on" : "off"} (${S.color === 1 ? "white" : "blue"}).`);
+        say(`Spray ${m.tool ? "on" : "off"} (${COLOR_NAMES[S.color]}).`);
         break;
       case "crew": {
         const i = SIGNS.findIndex(([x, y], k) => !S.signs[k] && Math.hypot(m.x - x, m.y - y) < 0.9);
@@ -434,9 +514,16 @@
         }
       }
     }
-    m.x = clamp(m.x, 0.4, WW - 0.4);
-    m.y = clamp(m.y, 0.4, WH - 0.4);
+    const x = clamp(m.x, 0.4, WW - 0.4), y = clamp(m.y, 0.4, WH - 0.4);
+    if (x !== m.x || y !== m.y) { m.x = x; m.y = y; hit = true; }
     return hit;
+  }
+
+  // Someone is standing where the haul truck parks.
+  function haulSpotBlocked() {
+    const t = TRUCKS.haul;
+    return S.machines.some((m) => circles(m).some(([x, y, r]) =>
+      Math.hypot(x - t.x, y - (t.y - 0.7)) < r + 0.62 || Math.hypot(x - t.x, y - (t.y + 0.7)) < r + 0.62));
   }
 
   function drive(m, dt) {
@@ -459,8 +546,11 @@
     m.x += Math.cos(m.a) * m.v * dt;
     m.y += Math.sin(m.a) * m.v * dt;
     if (collide(m)) {
-      if (Math.abs(m.v) > 0.8 && m.bump <= 0) { beep(90, 0.12, "triangle"); m.bump = 0.5; }
-      m.v *= 0.5;
+      // keep only the speed that wasn't blocked, so glancing hits slide along
+      const real = ((m.x - ox) * Math.cos(m.a) + (m.y - oy) * Math.sin(m.a)) / dt;
+      const v = m.v > 0 ? clamp(real, 0, m.v) : clamp(real, m.v, 0);
+      if (Math.abs(m.v - v) > 0.8 && m.bump <= 0) { beep(90, 0.12, "triangle"); m.bump = 0.5; }
+      m.v = v;
     }
     m.bump -= dt;
     const d = Math.hypot(m.x - ox, m.y - oy);
@@ -481,8 +571,14 @@
   // ---------- Simulation ----------
   function update(dt) {
     S.time += dt;
+    if (!S.started && (keys.up || keys.down || keys.left || keys.right || keys.action)) S.started = true;
+    if (S.started && !S.passed) S.clock += dt;
     const h = S.haul;
-    if (h.away > 0) h.away = Math.max(0, h.away - dt);
+    if (h.away > 0) {
+      const next = Math.max(0, h.away - dt);
+      if (next < 1.5 && haulSpotBlocked()) { h.away = Math.max(next, 1.5); say("Haul truck's waiting. Clear its parking spot.", "haulblock"); }
+      else h.away = next;
+    }
 
     const m = cur();
     const d = drive(m, dt);
@@ -533,7 +629,7 @@
   function dig(m, dt) {
     if (m.load >= m.cap - 0.01) { say("Bucket full. Swing over to the haul truck and press Space.", "full"); return; }
     const rate = 5 * dt;
-    let moved = 0;
+    let moved = 0, atGrade = false;
     for (const c of footprint(m, 1.7, 0.45)) {
       const room = m.cap - m.load - moved;
       if (room <= 0) break;
@@ -546,12 +642,13 @@
         if (c.base <= 0.01) { c.base = 0; c.baseC = 80; }
       } else {
         const limit = S.grade ? SPEC.cutTarget : 9;
-        if (c.cut >= limit - 0.001) { if (S.grade) say("Grade control: cut is at 5″ here.", "gc"); continue; }
+        if (c.cut >= limit - 0.001) { atGrade = S.grade; continue; }
         const r = Math.min(rate, limit - c.cut, room); c.cut += r; moved += r;
         c.sub = 85; // disturbed soil loses its compaction
       }
     }
     m.load += moved;
+    if (!moved && atGrade) say("Grade control: cut is at 5″ here.", "gc");
     if (moved > 0 && Math.random() < 0.5) {
       const [bx, by] = local(m, 1.65);
       puff(bx, by, 2, { color: "130,100,62", life: 0.7, speed: 0.5, size: 0.1 });
@@ -568,7 +665,7 @@
         if (S.cured) continue;
         if (c.temp >= SPEC.breakdownF) c.aspD = gain(c.aspD, 5, d, 82, 95);
         else if (c.temp >= SPEC.finishF) { c.aspD = gain(c.aspD, 1, d, 82, 95); say("Mat's under 200°F. The steel drum isn't getting much density.", "cool"); }
-        else { c.cold = true; say("Rolling a cold mat. That can crack it.", "cold"); }
+        else if (c.aspD < SPEC.aspDMin) { c.cold = true; say("Rolling a cold mat. That can crack it.", "cold"); }
       } else if (c.base > 0) {
         c.baseC = gain(c.baseC, 8, d, 80, 99);
       } else if (c.cut > 0) {
@@ -581,7 +678,7 @@
     for (const c of footprint(m, 0, 0.7)) {
       if (c.asp > 0 && !S.cured) {
         if (c.temp >= SPEC.finishF) { c.fin += d; c.aspD = gain(c.aspD, 0.6, d, 82, 95); }
-        else say("Too cool for the rubber tires to knead the surface.", "pcool");
+        else if (c.fin < FIN_MIN) say("Too cool for the rubber tires to knead the surface.", "pcool");
       } else if (c.base > 0) {
         c.baseC = gain(c.baseC, 2, d, 80, 99);
       }
@@ -596,6 +693,12 @@
     for (const c of footprint(m, -0.2, 0.8)) {
       if (m.load <= 0) break;
       if (c.asp > 0) continue;
+      if (c.cut > SPEC.cutMax && c.base === 0) { // too deep: bring it back up to grade
+        const r = Math.min(3 * dt, c.cut - SPEC.cutTarget, m.load);
+        c.cut -= r; c.sub = 85; m.load -= r; laid = true;
+        say("Cut's too deep here. Backfilling to grade, then roll it again.", "backfill");
+        continue;
+      }
       if (!subOK(c)) { say("Subgrade isn't cut to 4–6″ and rolled to 95% here. Proof-roll it first.", "subfirst"); continue; }
       if (c.base >= cap - 0.001) continue;
       const r = Math.min(3 * dt, cap - c.base, m.load);
@@ -623,22 +726,34 @@
 
   function spray(m) {
     const [nx, ny] = nozzle(m);
-    if (Math.random() < 0.5) puff(nx, ny, 1, { color: S.color === 1 ? "255,255,255" : "80,140,230", life: 0.35, speed: 0.25, size: 0.05, grow: 0.2 });
+    if (Math.random() < 0.5) puff(nx, ny, 1, { color: ["60,60,64", "255,255,255", "80,140,230"][S.color], life: 0.35, speed: 0.25, size: 0.05, grow: 0.2 });
     const fx = Math.floor((nx - LX) * F), fy = Math.floor((ny - LY) * F);
     if (fx < 0 || fy < 0 || fx >= PW || fy >= PH) return;
-    // Line assist: snap to an unpainted guide of this color within one paint cell.
-    let best = -1;
-    for (let dy = -1; dy <= 1 && best < 0; dy++) {
+    if (!S.color) { // blackout covers anything that isn't where it belongs
+      for (let y = Math.max(0, fy - 1); y <= Math.min(PH - 1, fy + 1); y++) {
+        for (let x = Math.max(0, fx - 1); x <= Math.min(PW - 1, fx + 1); x++) {
+          const i = y * PW + x;
+          if (S.paint[i] && S.paint[i] !== target[i]) { S.paint[i] = 0; paintDirty = true; }
+        }
+      }
+      return;
+    }
+    // Line assist: snap to the nearest unpainted guide of this color within one
+    // paint cell. Next to a line that's already painted, it holds the spray.
+    let best = -1, bestD = 9, guided = false;
+    for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         const x = fx + dx, y = fy + dy;
         if (x < 0 || y < 0 || x >= PW || y >= PH) continue;
         const i = y * PW + x;
-        if (target[i] === S.color && S.paint[i] !== S.color) { best = i; if (!dx && !dy) break; }
+        if (target[i] !== S.color) continue;
+        guided = true;
+        if (S.paint[i] !== S.color && dx * dx + dy * dy < bestD) { best = i; bestD = dx * dx + dy * dy; }
       }
     }
+    if (best < 0 && guided) return;
     const i = best >= 0 ? best : fy * PW + fx;
-    if (best < 0 && target[i] === S.color && S.paint[i] === S.color) return;
-    S.paint[i] = S.color;
+    if (S.paint[i] !== S.color) { S.paint[i] = S.color; paintDirty = true; }
   }
 
   function walkStakes(m) {
@@ -653,8 +768,12 @@
   }
 
   function cure() {
+    if (S.paused) return;
     if (S.cured) { say("Already cured.", "cured2"); return; }
     if (S.cells.some((c) => c.asp === 0)) { say("Can't send everyone home yet. Part of the lot isn't paved.", "unpaved"); return; }
+    // Once it cures, the mat can't be fixed. Make sure they mean it.
+    const bad = S.cells.filter((c) => c.aspD < SPEC.aspDMin || c.fin < FIN_MIN || c.cold).length;
+    if (bad && !confirmTwice("cure", `${bad} of ${S.cells.length} cells are under-rolled or cracked and can't be fixed once cured. Press Cure (N) again to do it anyway.`, 5000)) return;
     S.cured = true; S.day++; S.night = 3;
     for (const c of S.cells) c.temp = AMBIENT;
     S.machines.forEach((m) => (m.tool = false));
@@ -681,7 +800,7 @@
       paved: frac((c) => c.asp > 0),
       dense: frac((c) => c.asp > 0 && c.aspD >= SPEC.aspDMin),
       thick: frac((c) => c.asp > 0 && aspT(c) >= SPEC.aspMinT && aspT(c) <= SPEC.aspMaxT),
-      fin: frac((c) => c.fin >= 0.8),
+      fin: frac((c) => c.fin >= FIN_MIN),
       cold: S.cells.filter((c) => c.cold).length,
       stakes: S.stakes.filter(Boolean).length / STAKES.length,
       white: white / TARGET_COUNT[1],
@@ -704,12 +823,12 @@
       { t: "Stripe the white stalls", v: Math.min(1, p.white / SPEC.stripeMin) },
       { t: "Blue accessible stalls + van aisle", v: Math.min(1, p.blue / SPEC.stripeMin) },
       { t: "Set 2 accessible signs", v: p.signs },
-    ].map((x) => ({ ...x, done: x.done ?? x.v >= 0.999 }));
+    ].map((x) => ({ ...x, done: x.done ?? x.v >= 1 }));
   }
 
   function inspect() {
     const p = progress();
-    const pct = (v) => `${Math.round(v * 100)}%`;
+    const pct = (v) => `${Math.floor(v * 100 + 1e-9)}%`; // never round a miss up to 100
     const checks = [
       [p.cut === 1, `Cut depth 4–6″ on ${pct(p.cut)} of the lot${p.overcut ? ` (${p.overcut} cells overcut)` : ""}`],
       [p.spoil < 0.01, p.spoil < 0.01 ? "Spoil hauled off site" : "Spoil still sitting in the excavator bucket"],
@@ -724,13 +843,23 @@
       [p.stakes === 1, `Layout stakes ${Math.round(p.stakes * STAKES.length)}/${STAKES.length}`],
       [p.white >= SPEC.stripeMin, `White stall lines ${pct(p.white)} (need 85%)`],
       [p.blue >= SPEC.stripeMin, `Blue accessible markings ${pct(p.blue)} (need 85%)`],
-      [p.over <= 40, `Overspray: ${p.over} paint spots off the lines`],
+      [p.over <= 40, `Overspray: ${p.over} paint spots off the lines (max 40)`],
       [p.signs === 1, `Accessible signs ${Math.round(p.signs * 2)}/2`],
     ];
     const pass = checks.every(([ok]) => ok);
+    let bestLine = "";
+    if (pass) {
+      const best = +store.get(BEST_KEY) || Infinity;
+      if (!S.passed) {
+        S.passed = true;
+        if (S.clock < best) store.set(BEST_KEY, String(S.clock));
+        bestLine = S.clock < best ? " New best time!" : ` Best: ${fmtTime(best)}.`;
+        save();
+      } else bestLine = ` Best: ${fmtTime(best)}.`;
+    }
     $("report").innerHTML =
       `<div class="verdict ${pass ? "pass" : "fail"}">${pass ? "PASSED" : "FAILED"}</div>` +
-      `<p class="muted">Day ${S.day}, ${fmtTime(S.time)} on the clock.</p>` +
+      `<p class="muted">Day ${S.day}, ${fmtTime(S.clock)} on the clock.${bestLine}</p>` +
       `<ul>${checks.map(([ok, txt]) => `<li class="${ok ? "ok" : "no"}">${txt}</li>`).join("")}</ul>`;
     say(pass ? "Inspector signed off. Lot is open for business!" : "Inspector left a punch list. See the report.");
     if (pass) { [660, 880, 1100].forEach((f, i) => setTimeout(() => beep(f, 0.18, "triangle"), i * 140)); float(LX + COLS / 2, LY + ROWS / 2, "PASSED", "#5cc27a"); }
@@ -741,6 +870,7 @@
 
   // ---------- Rendering ----------
   function rr(x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2)); // small fills would otherwise fold over
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -806,29 +936,78 @@
   }
 
   // Shadows along edges where the neighbor sits higher, so cuts read as depth.
-  function drawEdges() {
-    const h = (cx, cy) => (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS ? 0 : surface(S.cells[idx(cx, cy)]));
-    for (let cy = 0; cy < ROWS; cy++) {
-      for (let cx = 0; cx < COLS; cx++) {
-        const me = h(cx, cy), x = (LX + cx) * PX, y = (LY + cy) * PX;
-        const sides = [[0, -1], [-1, 0], [1, 0], [0, 1]];
-        for (const [dx, dy] of sides) {
-          const dh = h(cx + dx, cy + dy) - me;
-          if (dh < 0.4) continue;
-          const a = clamp(dh / 5, 0, 1) * (dy < 0 || dx < 0 ? 0.45 : 0.28), w = 4 + 8 * clamp(dh / 5, 0, 1);
-          let g;
-          if (dy === -1) g = ctx.createLinearGradient(0, y, 0, y + w);
-          if (dy === 1) g = ctx.createLinearGradient(0, y + PX, 0, y + PX - w);
-          if (dx === -1) g = ctx.createLinearGradient(x, 0, x + w, 0);
-          if (dx === 1) g = ctx.createLinearGradient(x + PX, 0, x + PX - w, 0);
-          g.addColorStop(0, `rgba(0,0,0,${a})`); g.addColorStop(1, "rgba(0,0,0,0)");
-          ctx.fillStyle = g;
-          if (dy) ctx.fillRect(x, dy < 0 ? y : y + PX - w, PX, w);
-          else ctx.fillRect(dx < 0 ? x : x + PX - w, y, w, PX);
-        }
-      }
+  const SIDES = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+  const heightAt = (cx, cy) => (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS ? 0 : surface(S.cells[idx(cx, cy)]));
+  function drawEdges(cx, cy) {
+    const me = heightAt(cx, cy), x = (LX + cx) * PX, y = (LY + cy) * PX;
+    for (const [dx, dy] of SIDES) {
+      const dh = heightAt(cx + dx, cy + dy) - me;
+      if (dh < 0.4) continue;
+      const a = clamp(dh / 5, 0, 1) * (dy < 0 || dx < 0 ? 0.45 : 0.28), w = 4 + 8 * clamp(dh / 5, 0, 1);
+      let g;
+      if (dy === -1) g = ctx.createLinearGradient(0, y, 0, y + w);
+      if (dy === 1) g = ctx.createLinearGradient(0, y + PX, 0, y + PX - w);
+      if (dx === -1) g = ctx.createLinearGradient(x, 0, x + w, 0);
+      if (dx === 1) g = ctx.createLinearGradient(x + PX, 0, x + PX - w, 0);
+      g.addColorStop(0, `rgba(0,0,0,${a})`); g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      if (dy) ctx.fillRect(x, dy < 0 ? y : y + PX - w, PX, w);
+      else ctx.fillRect(dx < 0 ? x : x + PX - w, y, w, PX);
     }
   }
+
+  // ---------- Cached layers ----------
+  // The ground, paint and vignette rarely change, so they're drawn once to
+  // offscreen canvases and copied each frame. Cells redraw only when they change.
+  function makeLayer() {
+    const c = document.createElement("canvas");
+    c.width = canvas.width; c.height = canvas.height;
+    const g = c.getContext("2d");
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return g;
+  }
+  function drawOn(layer, fn) {
+    const screen = ctx;
+    ctx = layer;
+    try { fn(); } finally { ctx = screen; }
+  }
+  function blit(layer) {
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer.canvas, 0, 0); ctx.restore();
+  }
+  const groundLayer = makeLayer(), paintLayer = makeLayer(), vignetteLayer = makeLayer();
+  const cellKeys = [];
+  let guideShown = false;
+
+  // Everything that affects how a cell looks, rounded to what the eye can see.
+  function cellKey(cx, cy, c) {
+    let k = c.asp > 0
+      ? `a${S.cured ? "c" : Math.round(c.temp / 4) + "," + Math.round(c.aspD * 4)}`
+      : `${Math.round(c.cut * 20)},${Math.round(c.sub * 4)},${Math.round(c.base * 20)},${Math.round(c.baseC * 4)}`;
+    const me = heightAt(cx, cy);
+    for (const [dx, dy] of SIDES) k += "|" + Math.max(3, Math.round((heightAt(cx + dx, cy + dy) - me) * 10));
+    return k;
+  }
+  function refreshLayers() {
+    drawOn(groundLayer, () => {
+      for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) {
+        const i = idx(cx, cy), c = S.cells[i], k = cellKey(cx, cy, c);
+        if (k === cellKeys[i]) continue;
+        cellKeys[i] = k;
+        drawCell(cx, cy, c); drawEdges(cx, cy);
+      }
+    });
+    const guide = S.cured && S.stakes.every(Boolean);
+    if (paintDirty || guide !== guideShown) {
+      paintDirty = false; guideShown = guide;
+      drawOn(paintLayer, () => { ctx.clearRect(0, 0, WW * PX, WH * PX); drawPaint(guide); });
+    }
+  }
+  drawOn(groundLayer, drawGround);
+  drawOn(vignetteLayer, () => {
+    const v = ctx.createRadialGradient(WW * PX / 2, WH * PX / 2, WH * PX * 0.45, WW * PX / 2, WH * PX / 2, WW * PX * 0.62);
+    v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,.28)");
+    ctx.fillStyle = v; ctx.fillRect(0, 0, WW * PX, WH * PX);
+  });
 
   function overlayColor(c) {
     if (S.overlay === 1) {
@@ -849,9 +1028,8 @@
     return null;
   }
 
-  function drawPaint() {
+  function drawPaint(showGuide) {
     const fp = PX / F;
-    const showGuide = S.cured && S.stakes.every(Boolean);
     for (let fy = 0; fy < PH; fy++) {
       for (let fx = 0; fx < PW; fx++) {
         const i = fy * PW + fx, p = S.paint[i];
@@ -1075,7 +1253,7 @@
         silhouette(-L / 2 + 6, -W / 2, L - 10, W, 4, "#333");
         wheel(-L / 2 + 8, -W / 2 - 2, 10, 5, m.odo); wheel(-L / 2 + 8, W / 2 - 3, 10, 5, m.odo);
         paintBody(-L / 2 + 6, -W / 2 + 3, L - 14, W - 6, 4, m.color);
-        ctx.beginPath(); ctx.arc(-2, 0, 6, 0, 7); ctx.fillStyle = S.color === 1 ? "#f6f6f2" : "#3b7bd8"; ctx.fill();
+        ctx.beginPath(); ctx.arc(-2, 0, 6, 0, 7); ctx.fillStyle = ["#1d1e21", "#f6f6f2", "#3b7bd8"][S.color]; ctx.fill();
         ctx.strokeStyle = "#555"; ctx.lineWidth = 2; ctx.stroke();
         ctx.strokeStyle = "#444"; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(-L / 2 + 6, -W / 2 + 2); ctx.lineTo(-L / 2 - 4, -W / 2 + 2); ctx.lineTo(-L / 2 - 4, W / 2 - 2); ctx.lineTo(-L / 2 + 6, W / 2 - 2); ctx.stroke(); // handle
         box(L / 2 - 6, -2.5, 9, 5, 1.5, "#666");
@@ -1105,11 +1283,13 @@
 
   function drawLabel(m) {
     const L = m.len * PX, W = m.wid * PX;
-    const y = m.y * PX - Math.max(L, W) * 0.75 - 10;
+    const off = Math.max(L, W) * 0.75 + 10;
+    const y = m.y * PX - off < 14 ? m.y * PX + off + 6 : m.y * PX - off; // flip below near the top edge
     ctx.font = "600 11px system-ui, sans-serif"; ctx.textAlign = "center";
     const tw = ctx.measureText(m.name).width + 14;
-    box(m.x * PX - tw / 2, y - 12, tw, 18, 9, "rgba(20,20,22,.78)");
-    ctx.fillStyle = "#f2a93b"; ctx.fillText(m.name, m.x * PX, y + 1);
+    const x = clamp(m.x * PX, tw / 2 + 4, WW * PX - tw / 2 - 4);
+    box(x - tw / 2, y - 12, tw, 18, 9, "rgba(20,20,22,.78)");
+    ctx.fillStyle = "#f2a93b"; ctx.fillText(m.name, x, y + 1);
   }
 
   function drawParticles() {
@@ -1135,11 +1315,9 @@
 
   function draw() {
     ctx.setTransform(canvas.width / (WW * PX), 0, 0, canvas.height / (WH * PX), 0, 0);
-    drawGround();
-
-    for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) drawCell(cx, cy, S.cells[idx(cx, cy)]);
-    drawEdges();
-    for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) {
+    refreshLayers();
+    blit(groundLayer);
+    if (S.overlay) for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) {
       const oc = overlayColor(S.cells[idx(cx, cy)]);
       if (oc) { ctx.fillStyle = oc; ctx.fillRect((LX + cx) * PX, (LY + cy) * PX, PX, PX); }
     }
@@ -1160,7 +1338,7 @@
       ctx.strokeRect(LX * PX, LY * PX, COLS * PX, ROWS * PX); ctx.setLineDash([]);
     }
 
-    drawPaint();
+    blit(paintLayer);
     drawMarkers();
     for (const [k, t] of Object.entries(TRUCKS)) drawTruck(k, t);
     S.machines.forEach((m, i) => { if (i !== S.sel) drawMachine(m, false); });
@@ -1169,10 +1347,7 @@
     drawLabel(cur());
     drawFloats();
 
-    // soft vignette
-    const v = ctx.createRadialGradient(WW * PX / 2, WH * PX / 2, WH * PX * 0.45, WW * PX / 2, WH * PX / 2, WW * PX * 0.62);
-    v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,.28)");
-    ctx.fillStyle = v; ctx.fillRect(0, 0, WW * PX, WH * PX);
+    blit(vignetteLayer);
 
     if (S.night > 0) {
       const a = nightAlpha();
@@ -1180,12 +1355,37 @@
       ctx.globalAlpha = a; ctx.fillStyle = "#e6e9f5"; ctx.font = "600 22px system-ui, sans-serif"; ctx.textAlign = "center";
       ctx.fillText("Curing overnight…", WW * PX / 2, WH * PX / 2); ctx.globalAlpha = 1;
     }
+    if (S.paused) {
+      ctx.fillStyle = "rgba(12,13,15,.6)"; ctx.fillRect(0, 0, WW * PX, WH * PX);
+      ctx.fillStyle = "#ece9e1"; ctx.font = "600 22px system-ui, sans-serif"; ctx.textAlign = "center";
+      ctx.fillText("Paused. Press P to get back to work.", WW * PX / 2, WH * PX / 2);
+    }
   }
 
   // ---------- Panel ----------
   function toolCell(m) {
     const off = { exc: 1.7, steel: 0.55, pneu: 0, spread: -0.2, paver: -1.05, stripe: 0.55, crew: 0 }[m.id];
     return cellAt(...local(m, off));
+  }
+
+  // Touch the page only when something changed; rewriting it every tick is wasted layout.
+  const shown = {};
+  function setHTML(id, html) { if (shown[id] !== html) { shown[id] = html; $(id).innerHTML = html; } }
+  let phaseRows = null;
+  function renderPhases(phases, curIdx) {
+    if (!phaseRows) {
+      $("phases").innerHTML = phases.map((p) => `<li><div class="t"><span>${p.t}</span><span></span></div><div class="bar"><i></i></div></li>`).join("");
+      phaseRows = [...$("phases").children].map((li) => ({ li, pct: li.querySelector(".t span:last-child"), bar: li.querySelector("i"), key: "" }));
+    }
+    phases.forEach((p, i) => {
+      const row = phaseRows[i], cls = p.done ? "done" : i === curIdx ? "current" : "";
+      const key = `${cls}|${p.v}`;
+      if (row.key === key) return;
+      row.key = key;
+      row.li.className = cls;
+      row.pct.textContent = `${Math.floor(p.v * 100 + 1e-9)}%`;
+      row.bar.style.width = `${p.v * 100}%`;
+    });
   }
 
   function updatePanel() {
@@ -1199,12 +1399,12 @@
     if (m.id === "paver") tags.push(`<span class="tag ${m.tool ? "on" : ""}">Screed ${m.tool ? "down" : "up"}</span>`);
     if (m.id === "stripe") {
       tags.push(`<span class="tag ${m.tool ? "on" : ""}">Spray ${m.tool ? "on" : "off"}</span>`);
-      tags.push(`<span class="tag">${S.color === 1 ? "White" : "Blue"} paint</span>`);
+      tags.push(`<span class="tag">${["Blackout", "White", "Blue"][S.color]} paint</span>`);
     }
     if (m.id === "exc") tags.push(`<span class="tag">Trucks hauled: ${S.haul.trips}</span>`);
     tags.push(`<span class="tag">Overlay: ${["off", "depth", "compaction", "temp"][S.overlay]}</span>`);
     tags.push(`<span class="tag">${Math.abs(m.v).toFixed(1)} cells/s</span>`);
-    $("status").innerHTML = `<div class="name">${m.name}</div>${tags.join("")}${extra}`;
+    setHTML("status", `<div class="name">${m.name}</div>${tags.join("")}${extra}`);
 
     const c = toolCell(m);
     const rows = [];
@@ -1221,29 +1421,47 @@
         rows.push(["Asphalt", `${aspT(c).toFixed(2)}″`, aspT(c) <= SPEC.aspMaxT && aspT(c) >= SPEC.aspMinT ? "ok" : "no"]);
         rows.push(["Density", `${c.aspD.toFixed(1)}% Gmm`, c.aspD >= SPEC.aspDMin ? "ok" : "no"]);
         if (!S.cured) rows.push(["Mat temp", `${Math.round(c.temp)}°F`, c.temp >= SPEC.breakdownF ? "ok" : c.temp >= SPEC.finishF ? "" : "no"]);
-        rows.push(["Finish", c.fin >= 0.8 ? "Kneaded" : "Not yet", c.fin >= 0.8 ? "ok" : ""]);
+        rows.push(["Finish", c.fin >= FIN_MIN ? "Kneaded" : "Not yet", c.fin >= FIN_MIN ? "ok" : ""]);
       }
     }
-    $("readout").innerHTML = rows.map(([k, v, cl]) => `<dt>${k}</dt><dd class="${cl}">${v}</dd>`).join("");
+    setHTML("readout", rows.map(([k, v, cl]) => `<dt>${k}</dt><dd class="${cl}">${v}</dd>`).join(""));
 
     const phases = phaseList(progress());
     const curIdx = phases.findIndex((p) => !p.done);
-    const done = phases.filter((p) => p.done).length;
-    if (done > S.doneCount && S.time > 0.5) {
-      const p = phases[(curIdx < 0 ? phases.length : curIdx) - 1];
-      if (p) { say(`✓ ${p.t}.`); float(LX + COLS / 2, LY - 0.4, `✓ ${p.t}`, "#5cc27a"); beep(784, 0.12, "triangle"); }
-    }
-    S.doneCount = done;
-    $("phases").innerHTML = phases.map((p, i) =>
-      `<li class="${p.done ? "done" : i === curIdx ? "current" : ""}"><div class="t"><span>${p.t}</span><span>${Math.round(p.v * 100)}%</span></div><div class="bar"><i style="width:${p.v * 100}%"></i></div></li>`
-    ).join("");
+    const fresh = phases.filter((p) => p.done && S.announced && !S.announced.has(p.t));
+    if (!S.announced) S.announced = new Set(phases.filter((p) => p.done).map((p) => p.t));
+    fresh.forEach((p, i) => {
+      S.announced.add(p.t);
+      say(`✓ ${p.t}.`); float(LX + COLS / 2, LY - 0.4 + i * 0.35, `✓ ${p.t}`, "#5cc27a");
+    });
+    if (fresh.length) beep(784, 0.12, "triangle");
+    renderPhases(phases, curIdx);
 
-    $("hint").textContent = hintFor(phases[curIdx]);
+    setHTML("hint", hintFor(phases, curIdx));
+    $("t-grade").textContent = `Grade: ${S.grade ? "on" : "off"}`;
+    $("t-color").textContent = `Paint: ${COLOR_NAMES[S.color]}`;
+    $("t-overlay").textContent = `Overlay: ${["off", "depth", "compaction", "temp"][S.overlay]}`;
+    $("t-pause").textContent = S.paused ? "Resume" : "Pause";
+    $("t-mute").textContent = `Sound: ${muted ? "off" : "on"}`;
     $("day").textContent = `Day ${S.day}`;
-    $("time").textContent = fmtTime(S.time);
+    $("time").textContent = fmtTime(S.clock);
   }
 
-  function hintFor(next) {
+  function hintFor(phases, curIdx) {
+    let next = phases[curIdx];
+    if (S.passed) return "Signed off and open for business. Press R twice to build another.";
+    // Mat problems can't be fixed after curing, so point at what still can be done.
+    if (S.cured && curIdx >= 0 && curIdx < 6) {
+      next = phases.find((p, i) => i > 6 && !p.done);
+      if (!next) return "The mat cured with defects, so this lot won't pass. Press R twice to try again.";
+    }
+    if (!S.cured && S.cells.some((c) => c.asp > 0 && (c.cold || (c.aspD < SPEC.aspDMin && c.temp < SPEC.finishF) || (c.fin < FIN_MIN && c.temp < SPEC.finishF)))) {
+      return "Some of the mat went cold before it was finished. Dig it out with the excavator (1), then redo the stone and paving there.";
+    }
+    if (!S.cured && S.cells.some((c) => c.cut > SPEC.cutMax && c.base === 0)) {
+      return "Some of the cut is too deep. Spread stone there with the spreader (3) to backfill it, then roll it again.";
+    }
+    if (next && next.t.startsWith("Cut") && next.v === 1) return "The cut is done. Dump what's left in the bucket at the haul truck (Space).";
     if (!next) return "Everything looks done. Call the inspector (I).";
     const tips = {
       "Cut 4–6″ and haul the spoil": "Excavator (1): hold Space to dig in front of the bucket. When the bucket is full, drive to the haul truck and press Space.",
@@ -1262,18 +1480,30 @@
   }
 
   // ---------- Loop ----------
-  let last = performance.now(), panelT = 0;
+  let last = performance.now(), panelT = 0, saveT = 5;
+  const STEP = 1 / 60;
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    // Slow frames are split into small steps, so the game keeps its real speed.
+    let dt = clamp((now - last) / 1000, 0, 0.15);
     last = now;
-    update(dt);
+    panelT -= dt; saveT -= dt;
+    if (!S.paused) {
+      while (dt > 1e-6) {
+        const step = dt > STEP * 1.5 ? STEP : dt;
+        update(step);
+        dt -= step;
+      }
+    }
     draw();
-    panelT -= dt;
     if (panelT <= 0) { updatePanel(); panelT = 0.1; }
+    if (saveT <= 0) { save(); saveT = 5; }
     requestAnimationFrame(frame);
   }
+  addEventListener("pagehide", save);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
 
   reset();
+  restore();
   updatePanel();
   requestAnimationFrame(frame);
 

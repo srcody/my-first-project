@@ -103,6 +103,7 @@ canvas {
 
 .bar { height: 6px; background: #2c3037; border-radius: 3px; overflow: hidden; margin-top: 6px; }
 .bar i { display: block; height: 100%; background: var(--amber); }
+.phases .bar i { transition: width .15s linear; }
 
 .readout { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-variant-numeric: tabular-nums; }
 .readout dt { color: var(--muted); }
@@ -126,6 +127,8 @@ canvas {
   background: #2c3037; color: var(--text);
   border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px;
 }
+.tools { margin-top: 8px; }
+.tools button { font-size: 12.5px; padding: 4px 9px; font-variant-numeric: tabular-nums; }
 .row button.primary { background: var(--amber); color: #1b1b1b; border-color: var(--amber); font-weight: 600; }
 .report { margin-top: 10px; font-size: 13px; }
 .report .verdict { font-weight: 700; font-size: 16px; margin-bottom: 4px; }
@@ -151,6 +154,6 @@ kbd {
 .pad [data-k="down"] { grid-column: 2; grid-row: 2; }
 .pad [data-k="right"] { grid-column: 3; grid-row: 2; }
 .touch-actions { display: flex; flex-direction: column; gap: 8px; }
-.touch button { touch-action: none; user-select: none; -webkit-user-select: none; }
+.touch button { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .touch .big { padding: 16px 22px; background: var(--amber); color: #1b1b1b; font-weight: 700; }
 @media (pointer: coarse) { .touch { display: flex; } }

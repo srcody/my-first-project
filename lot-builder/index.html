@@ -21,6 +21,14 @@
     <section class="stage">
       <canvas id="game" width="884" height="572" aria-label="Top-down view of the job site"></canvas>
       <div class="hint" id="hint"></div>
+      <div class="row tools">
+        <button id="t-grade">Grade: on</button>
+        <button id="t-color">Paint: white</button>
+        <button id="t-overlay">Overlay: off</button>
+        <button id="t-pause">Pause</button>
+        <button id="t-mute">Sound: on</button>
+        <button id="t-restart">Restart</button>
+      </div>
       <div class="touch" aria-hidden="true">
         <div class="pad">
           <button data-k="up">▲</button>
@@ -70,10 +78,11 @@
         <summary>Controls &amp; specs</summary>
         <ul class="keys">
           <li><kbd>W A S D</kbd> / arrows: drive and steer (<kbd>Shift</kbd> to crawl)</li>
-          <li><kbd>1</kbd>–<kbd>7</kbd>: switch machine · <kbd>Tab</kbd>: next</li>
+          <li><kbd>1</kbd>–<kbd>7</kbd>: switch machine · <kbd>Tab</kbd>: next (<kbd>Shift</kbd> for previous)</li>
           <li><kbd>Space</kbd>: work tool (dig, spread, screed, spray, place) or load and unload at a truck</li>
-          <li><kbd>G</kbd>: grade control · <kbd>C</kbd>: paint color · <kbd>V</kbd>: overlay</li>
+          <li><kbd>G</kbd>: grade control · <kbd>C</kbd>: white, blue or blackout paint · <kbd>V</kbd>: overlay</li>
           <li><kbd>N</kbd>: cure overnight · <kbd>I</kbd>: inspection · <kbd>R</kbd> twice: restart</li>
+          <li><kbd>P</kbd>: pause · <kbd>M</kbd>: sound · your job saves automatically</li>
         </ul>
         <p class="specs">Specs: cut 4–6″ · subgrade ≥ 95% Proctor · stone base 2–3″ at ≥ 95% · surface ~2″ at ≥ 92% Gmm · steel breakdown above 200°F · pneumatic finish above 160°F.</p>
       </details>
