@@ -264,7 +264,7 @@ h2 { font-size: 32px; font-weight: 900; }
 .lede { color: #d8d5cc; line-height: 1.45; margin: 0 0 16px; }
 .muted { color: var(--muted); font-size: 13px; text-align: center; margin-top: 10px; min-height: 1em; }
 
-.steps { list-style: none; padding: 0; margin: 0 0 18px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.steps { list-style: none; padding: 0; margin: 0 0 18px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .steps li {
   background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 10px;
   padding: 8px 4px; text-align: center; display: flex; flex-direction: column; gap: 3px; align-items: center;
@@ -353,7 +353,7 @@ h2 { font-size: 32px; font-weight: 900; }
   #hint { bottom: calc(190px + var(--safe-b)); font-size: 13px; }
   #joy { width: 136px; height: 136px; }
   #actionBtn { width: 112px; height: 112px; font-size: 22px; }
-  .steps { grid-template-columns: repeat(5, 1fr); }
+  .steps { grid-template-columns: repeat(3, 1fr); }
   .steps b { font-size: 10px; }
   .steps span { display: none; }
   .res-row { grid-template-columns: 96px 1fr 44px; }

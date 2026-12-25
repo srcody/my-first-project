@@ -3,7 +3,7 @@ import * as THREE from './lib/three.module.min.js';
 /* =====================================================================
    Blacktop Lot Builder
    Take a parking lot from grass to sealed blacktop:
-   excavate -> grade base -> pave -> roll -> seal coat.
+   excavate -> grade base -> pave -> roll -> seal coat -> stripe.
    ===================================================================== */
 
 // ---------------------------------------------------------------- constants
@@ -20,6 +20,7 @@ const IN = 39.37;
 const DONE_AT = 0.97;               // 97% coverage finishes a step (shown as 100%)
 const shownPct = (p) => Math.min(100, Math.floor((p / DONE_AT) * 100));
 const SHOW_MISSED = 0.8;           // past this, spots still to do flash on the map
+const GUN_Z = 1.35;                // striper: spray gun, ahead of the machine's centre
 const PASS_N = 1;                  // roller passes needed per spot
 
 // The current job's lot, centred inside the 24 x 14 m work grid
@@ -826,7 +827,7 @@ function buildExcavator() {
   finishMachine(g);
   return {
     type: 'excavator', name: 'Excavator', g, wheels, house, boomP, stickP, bucketP, bucketDirt,
-    cab: new THREE.Vector3(0.72, 0.98 + 0.22 + 1.28, 0.62), chaseDist: 10.5,
+    cab: new THREE.Vector3(0.72, 0.98 + 0.22 + 1.28, 0.62), cabPitch: -0.22, chaseDist: 10.5,
     maxV: 2.2, revV: 1.6, accel: 2.4, turn: 0.95, spin: true, radius: 1.9, len: 3.3, wid: 2.4,
     reach: new THREE.Vector3(-0.05, 0, 4.95), dumpReach: new THREE.Vector3(-0.05, 0, 5.4),
     load: 0, cap: 150 * TARGET_CUT, loadLabel: 'BUCKET',
@@ -977,6 +978,31 @@ function buildSealer() {
   };
 }
 
+function buildStriper() {
+  const g = new THREE.Group();
+  const wheels = [];
+  for (const sx of [-1, 1]) { wheel(0.3, 0.2, sx * 0.5, 0.3, -0.75, g, wheels); wheel(0.24, 0.16, sx * 0.42, 0.24, 0.7, g, wheels); }
+  box(0.85, 0.14, 2.0, M.dark, 0, 0.45, -0.05, g);
+  box(0.8, 0.5, 0.75, M.truckRed, 0, 0.76, -0.75, g);            // engine
+  box(0.6, 0.06, 0.5, M.dark, 0, 1.04, -0.75, g);
+  box(0.46, 0.12, 0.46, M.seat, 0, 1.12, -0.6, g, false);
+  box(0.46, 0.45, 0.1, M.seat, 0, 1.36, -0.85, g, false);
+  for (const s of [-1, 1]) { cyl(0.15, 0.5, M.white, s * 0.36, 0.77, 0.28, null, g, 14); cyl(0.16, 0.05, M.steel, s * 0.36, 1.03, 0.28, null, g, 14); } // paint tanks, apart so the driver sees the gun
+  for (const s of [-1, 1]) { box(0.05, 0.75, 0.05, M.dark, s * 0.34, 0.85, 0.6, g); box(0.2, 0.05, 0.05, M.rubber, s * 0.34, 1.23, 0.6, g); } // handles
+  beacon(0.3, 1.12, -1.0, g);
+  // spray gun out front, where the driver can see it meet the line
+  box(0.06, 0.06, 0.5, M.steel, 0, 0.5, 1.15, g);
+  box(0.1, 0.3, 0.1, M.steel, 0, 0.34, GUN_Z, g);
+  for (const s of [-1, 1]) box(0.02, 0.24, 0.4, M.yellow, s * 0.16, 0.2, GUN_Z, g);
+  finishMachine(g);
+  return {
+    type: 'striper', name: 'Line striper', g, wheels,
+    cab: new THREE.Vector3(0, 1.95, -0.35), cabPitch: -0.6, chaseDist: 6,
+    maxV: 2.4, revV: 1.8, accel: 4, turn: 1.7, spin: true, radius: 0.95, len: 2.2, wid: 1.1,
+    load: 1, cap: 1, loadCells: 60, loadLabel: 'PAINT', toolOn: false, spraying: false,
+  };
+}
+
 function buildDumpTruck(cargoMat, cabMat) {
   const g = new THREE.Group();
   const wheels = [];
@@ -1081,6 +1107,16 @@ const tote = (() => {
   return g;
 })();
 
+const paintPallet = (() => {
+  const g = new THREE.Group();
+  box(1.4, 0.15, 1.2, new THREE.MeshStandardMaterial({ color: 0x6b5132 }), 0, 0.08, 0, g);
+  for (const x of [-0.45, 0, 0.45]) for (const z of [-0.35, 0.05]) { cyl(0.18, 0.4, M.white, x, 0.36, z, null, g, 14); cyl(0.185, 0.05, x < 0 ? M.paintBlue : M.steel, x, 0.5, z, null, g, 14); }
+  g.position.set(17.2, 0, 6.8);
+  scene.add(g);
+  bake(g);
+  return g;
+})();
+
 // ---------------------------------------------------------------- stages
 const STAGES = [
   {
@@ -1154,7 +1190,129 @@ const STAGES = [
     done: (c) => seal[c] >= 0.99,
     fill: (c) => { seal[c] = 1; },
   },
+  {
+    key: 'stripe', name: 'STRIPE', title: 'Stripe the stalls', build: buildStriper,
+    spawn: [15, 0, -Math.PI / 2],
+    desc: 'Paint the parking stall lines. The layout is already chalked on the blacktop, and the first two lines get accessible blue.',
+    tips: [
+      'Tap <b>GUN ON</b>, then drive along a <b>chalk line</b>. The ring in front of the machine is the spray gun.',
+      'The gun only sprays on a line, so you can leave it on while you turn around.',
+      'Get lined up before you start. Once you are close, let go of the steering and it <b>holds the line</b> for you.',
+      'Refill at the <b>paint pallet</b> on the east pad.',
+    ],
+    objective: 'Paint every stall line',
+    graded: 'how close your paint is to the chalk line, and your time.',
+    // painted lines aren't lot cells: progress and filling go through these instead
+    done: () => true,
+    fill: () => {},
+    progress: () => stripes.progress(),
+    finish: () => stripes.finish(),
+  },
 ];
+
+// ---------------------------------------------------------------- striping
+// Stall layout for the current lot: two rows of stalls either side of an aisle.
+function stallLayout() {
+  const { x0, x1, z0, z1 } = LV;
+  const depth = Math.min(5.3, (z1 - z0) * 0.36);
+  const nStalls = Math.floor((x1 - x0 - 1) / 2.7);
+  const sx0 = (x0 + x1) / 2 - (nStalls * 2.7) / 2;
+  const lines = [];
+  for (const [a, b, side] of [[z0 + 0.3, z0 + 0.3 + depth, -1], [z1 - 0.3 - depth, z1 - 0.3, 1]]) {
+    for (let k = 0; k <= nStalls; k++) lines.push({ x: sx0 + k * 2.7, z0: a, z1: b, blue: k <= 1 && side < 0 });
+  }
+  return { depth, nStalls, sx0, lines };
+}
+// Paint goes down exactly where the gun is, so a wobbly drive leaves a wobbly line.
+const stripes = (() => {
+  const MAX = 2400, HALF = 0.06, STEP = 0.2;
+  const pos = new Float32Array(MAX * 12), col = new Float32Array(MAX * 12), nor = new Float32Array(MAX * 12), idx = new Uint16Array(MAX * 6);
+  for (let i = 0; i < MAX; i++) {
+    for (let k = 0; k < 4; k++) nor[i * 12 + k * 3 + 1] = 1;
+    idx.set([0, 1, 2, 2, 1, 3].map((v) => v + i * 4), i * 6);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.setDrawRange(0, 0);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -4 }));
+  mesh.receiveShadow = true; mesh.frustumCulled = false;
+  scene.add(mesh);
+  const chalk = new THREE.Group(); chalk.visible = false; scene.add(chalk);
+  const chalkMat = new THREE.MeshBasicMaterial({ color: 0x8fb4c8, polygonOffset: true, polygonOffsetFactor: -2 });
+  const WHITE = new THREE.Color(0xf4f4f0), BLUE = new THREE.Color(0x1f5fbf);
+  let quads = 0, points = [], left = 0, stroke = null;
+  // one strip of paint from (xa, za) to (xb, zb); lines run along z
+  function quad(xa, za, xb, zb, blue) {
+    if (quads >= MAX) return;
+    if (za < zb) [xa, za, xb, zb] = [xb, zb, xa, za]; // keep the painted side facing up either way
+    const c = blue ? BLUE : WHITE;
+    pos.set([xa - HALF, 0.012, za, xa + HALF, 0.012, za, xb - HALF, 0.012, zb, xb + HALF, 0.012, zb], quads * 12);
+    for (let k = 0; k < 4; k++) c.toArray(col, quads * 12 + k * 3);
+    quads++;
+    geo.setDrawRange(0, quads * 6);
+    geo.attributes.position.needsUpdate = geo.attributes.color.needsUpdate = true;
+  }
+  const api = {
+    lines: [], chalk, get points() { return points; },
+    clear() { quads = 0; geo.setDrawRange(0, 0); points = []; api.lines = []; left = 0; stroke = null; chalk.visible = false; disposeTree(chalk); chalk.clear(); },
+    layOut() {
+      api.clear();
+      api.lines = stallLayout().lines;
+      for (const l of api.lines) {
+        l.points = [];
+        const n = Math.ceil((l.z1 - l.z0) / STEP), len = (l.z1 - l.z0) / n;
+        for (let i = 0; i < n; i++) { const p = { line: l, z: l.z0 + (i + 0.5) * len, half: len / 2, done: false }; l.points.push(p); points.push(p); }
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(0.05, l.z1 - l.z0).rotateX(-Math.PI / 2), chalkMat);
+        m.position.set(l.x, 0.008, (l.z0 + l.z1) / 2);
+        chalk.add(m);
+      }
+      bake(chalk);
+      left = points.length;
+      chalk.visible = true;
+    },
+    progress: () => (points.length ? 1 - left / points.length : 0),
+    // the line the gun could paint or be steered onto from here, if the machine points along it
+    nearest(m, x, z, reach, run) {
+      if (Math.abs(Math.cos(m.h)) < 0.8) return null;
+      let best = null, bd = reach;
+      for (const l of api.lines) {
+        const d = Math.abs(x - l.x);
+        if (d < bd && z > l.z0 - run && z < l.z1 + run) { bd = d; best = l; }
+      }
+      return best;
+    },
+    // spray at the gun; returns metres of line painted
+    spray(line, x, z) {
+      let metres = 0;
+      const err = Math.abs(x - line.x);
+      let near = false;
+      for (const p of line.points) {
+        if (p.done || Math.abs(p.z - z) > p.half + 0.05) continue;
+        p.done = near = true; left--; metres += p.half * 2;
+        G.q.lined++; G.q.err += grade(GRADE.line, err);
+      }
+      const zc = clamp(z, line.z0, line.z1);
+      if (stroke && stroke.line === line && Math.abs(stroke.z - zc) < 0.6) {
+        // keep the paint flowing until it reaches the end of the last fresh piece
+        if ((near || stroke.wet > 0) && Math.abs(stroke.z - zc) > 0.05) {
+          quad(stroke.x, stroke.z, x, zc, line.blue);
+          stroke = { line, x, z: zc, wet: near ? STEP : stroke.wet - Math.abs(stroke.z - zc) };
+        }
+      } else stroke = near ? { line, x, z: zc, wet: STEP } : null;
+      return metres;
+    },
+    lift() { stroke = null; },
+    // paint whatever is left, dead on the line
+    finish() {
+      for (const p of points) if (!p.done) { p.done = true; quad(p.line.x, p.z - p.half, p.line.x, p.z + p.half, p.line.blue); }
+      left = 0; chalk.visible = false;
+    },
+  };
+  return api;
+})();
 
 // ---------------------------------------------------------------- game state
 const G = {
@@ -1320,11 +1478,11 @@ function spawnMachine(i) {
   m.g.position.set(m.x, 0, m.z);
   m.g.rotation.y = m.h;
   G.machine = m;
-  G.lookYaw = 0; G.lookPitch = m.type === 'excavator' ? -0.22 : -0.15; G.orbitYaw = 0; G.orbitPitch = 0;
+  G.lookYaw = 0; G.lookPitch = m.cabPitch ?? -0.15; G.orbitYaw = 0; G.orbitPitch = 0;
   snapCamera = true;
   return m;
 }
-const PARK = [[21.5, -5.5], [21.5, -1.2], [21.5, 3.1], [21.5, 7.4]];
+const PARK = [[21.5, -5.5], [21.5, -1.2], [21.5, 3.1], [21.5, 7.4], [16.5, -5.8]];
 function parkMachine(m) {
   const slot = PARK[G.parked.length] || [21.5, 7.4];
   m.x = slot[0]; m.z = slot[1]; m.h = -Math.PI / 2; m.v = 0;
@@ -1344,6 +1502,7 @@ function updateSupplies() {
   asphTruck.g.visible = s === 'pave';
   stonePile.visible = s === 'grade';
   tote.visible = s === 'seal';
+  paintPallet.visible = s === 'stripe';
 }
 function dynamicObstacles() {
   const list = [];
@@ -1354,6 +1513,7 @@ function dynamicObstacles() {
   if (s === 'pave') for (const lx of [-2.5, -0.5, 1.6]) list.push({ x: -19.2 - lx, z: 2.5, r: 1.35 });
   if (s === 'grade') list.push({ x: stonePile.position.x, z: stonePile.position.z, r: 1.9 });
   if (s === 'seal') list.push({ x: 17.2, z: 6.8, r: 0.8 }, { x: 18.6, z: 6.8, r: 0.8 });
+  if (s === 'stripe') list.push({ x: 17.2, z: 6.8, r: 0.8 });
   for (const p of G.parked) list.push({ x: p.x, z: p.z, r: p.radius * 0.95 });
   return list;
 }
@@ -1532,11 +1692,12 @@ const GRADE = {
   bites: [0.4, 0.1],       // share of each bite that was fresh ground
   turn: [4, 24],            // degrees of steering per metre while laying material
   waste: [0.25, 1.2],       // ground covered twice or off the lot, as a share of the lot
+  line: [0.05, 0.4],        // metres between the paint and the chalk line
   time: [1.2, 3],           // time taken against the target
 };
-const PAR = [[20, 0.6], [20, 0.4], [30, 0.6], [25, 0.4], [20, 0.3]]; // target seconds per step: fixed + per m2
-const PART_NAME = { bites: 'Clean bites', heat: 'Rolled hot', straight: 'Straight', waste: 'No waste', time: 'Time' };
-const newGrade = () => ({ t: 0, bites: 0, dug: 0, dist: 0, turn: 0, over: 0, off: 0 });
+const PAR = [[20, 0.6], [20, 0.4], [30, 0.6], [25, 0.4], [20, 0.3], [30, 0.5]]; // target seconds per step: fixed + per m2
+const PART_NAME = { bites: 'Clean bites', heat: 'Rolled hot', line: 'On the line', straight: 'Straight', waste: 'No waste', time: 'Time' };
+const newGrade = () => ({ t: 0, bites: 0, dug: 0, dist: 0, turn: 0, over: 0, off: 0, lined: 0, err: 0 });
 const grade = ([full, zero], v) => clamp((v - zero) / (full - zero), 0, 1);
 const lotArea = () => NA * CS * CS;
 function stepScore(stage) {
@@ -1547,6 +1708,9 @@ function stepScore(stage) {
     const m = G.machine;
     parts.bites = q.bites ? grade(GRADE.bites, q.dug / (q.bites * Math.PI * m.digR * m.digR / (CS * CS))) : 1;
     weigh.bites = 0.6; weigh.time = 0.4;
+  } else if (stage === 5) {
+    parts.line = q.lined ? q.err / q.lined : 1;
+    weigh.line = 0.65; weigh.time = 0.35;
   } else {
     if (stage === 3) {
       let sum = 0, n = 0;
@@ -1670,6 +1834,33 @@ function workMachine(m, dt, now) {
     }
     return m.toolOn ? 0.8 : 0;
   }
+  if (m.type === 'striper') {
+    if (Math.hypot(m.x - 17.2, m.z - 6.8) < 3.2 && m.load < 1) {
+      m.load = Math.min(1, m.load + dt * 0.5);
+      if (m.load >= 1) { toast('Paint tanks full.', 'good', 1.6); Sound.click(); }
+    }
+    m.spraying = false;
+    if (!m.toolOn || !moving || m.load <= 0) { stripes.lift(); return m.toolOn ? 0.2 : 0; }
+    let gun = toWorld(m, 0, GUN_Z);
+    // hold the line: when the driver isn't steering, ease the gun onto the chalk
+    const guide = stripes.nearest(m, gun.x, gun.z, 0.6, 1.2);
+    if (guide && Math.abs(input.x) < 0.25) {
+      const aim = Math.asin(clamp((guide.x - gun.x) * 2 * Math.sign(m.v), -0.4, 0.4));
+      const want = Math.cos(m.h) > 0 ? aim : Math.PI - aim;
+      m.h += clamp(wrapPi(want - m.h) * 4, -1.4, 1.4) * dt; // proportional, or the gun would zigzag
+      gun = toWorld(m, 0, GUN_Z);
+    }
+    const line = stripes.nearest(m, gun.x, gun.z, 0.4, 0.25);
+    if (!line) { stripes.lift(); return 0.2; }
+    const metres = stripes.spray(line, gun.x, gun.z);
+    m.spraying = true;
+    if (metres) {
+      m.load = spend(m, metres);
+      if (m.load <= 0) toast('Out of paint. Refill at the paint pallet.', 'warn');
+      for (let i = 0; i < 4; i++) particles.spawn(gun.x + (Math.random() - 0.5) * 0.1, 0.18, gun.z, (Math.random() - 0.5) * 0.4, 0.1, (Math.random() - 0.5) * 0.4, 0.3, 0.12, line.blue ? 0x5f8fdf : 0xffffff, 0, 0.4, 0.4);
+    }
+    return 0.7;
+  }
   if (m.type === 'sealer') {
     const dTote = Math.hypot(m.x - 17.9, m.z - 6.8);
     if (dTote < 3.6 && m.load < 1) {
@@ -1719,6 +1910,7 @@ function doAction() {
   Sound.click();
   if (m.type === 'paver' && m.toolOn && m.load <= 0) toast('Hopper is empty.', 'warn');
   if (m.type === 'sealer' && m.toolOn && m.load <= 0) toast('Tank is empty.', 'warn');
+  if (m.type === 'striper' && m.toolOn && m.load <= 0) toast('Paint tanks are empty.', 'warn');
   if (m.type === 'skid' && m.toolOn && m.load <= 0) toast('Blade is empty. Load stone at the pile.', 'warn');
 }
 function actionLabel(m) {
@@ -1730,6 +1922,7 @@ function actionLabel(m) {
     case 'skid': return [m.toolOn ? 'BLADE UP' : 'BLADE DOWN', m.toolOn ? 'SPREADING' : 'RAISED', false, m.toolOn];
     case 'paver': return [m.toolOn ? 'SCREED OFF' : 'SCREED ON', m.toolOn ? 'PAVING' : 'STOPPED', false, m.toolOn];
     case 'roller': return [m.toolOn ? 'VIBE OFF' : 'VIBE ON', m.toolOn ? 'VIBRATING' : 'STATIC', false, m.toolOn];
+    case 'striper': return [m.toolOn ? 'GUN OFF' : 'GUN ON', m.spraying ? 'PAINTING' : m.toolOn ? 'FIND A LINE' : 'OFF', false, m.toolOn];
     case 'sealer': return [m.toolOn ? 'SPRAY OFF' : 'SPRAY ON', m.toolOn ? 'SPRAYING' : 'BAR OFF', false, m.toolOn];
   }
   return ['GO', '', false];
@@ -1737,7 +1930,7 @@ function actionLabel(m) {
 function toggleView() {
   G.view = G.view === 'cab' ? 'chase' : 'cab';
   G.lookYaw = 0; G.orbitYaw = 0; G.orbitPitch = 0;
-  G.lookPitch = G.machine?.type === 'excavator' ? -0.22 : -0.15;
+  G.lookPitch = G.machine?.cabPitch ?? -0.15;
   snapCamera = true;
   $('viewTag').textContent = G.view === 'cab' ? 'CAB VIEW' : 'CHASE VIEW';
   Sound.click();
@@ -1759,6 +1952,10 @@ function updateMarker(m) {
     const r = over ? 0.9 : m.digR - 0.05;
     for (let i = 0; i < MARK_N; i++) { const a = (i / MARK_N) * Math.PI * 2; pts.push([p.x + Math.cos(a) * r, p.z + Math.sin(a) * r, over ? 2.85 : null]); }
     markerMat.color.set(over ? 0x5fd38a : m.load >= m.cap - 0.01 ? 0xff8a5c : 0xffd34d);
+  } else if (m.type === 'striper') {
+    const p = toWorld(m, 0, GUN_Z);
+    for (let i = 0; i < MARK_N; i++) { const a = (i / MARK_N) * Math.PI * 2; pts.push([p.x + Math.cos(a) * 0.32, p.z + Math.sin(a) * 0.32, null]); }
+    markerMat.color.set(stripes.nearest(m, p.x, p.z, 0.4, 0.25) ? 0x5fd38a : 0xffd34d);
   } else {
     const rect = { skid: [-0.95, 0.95, 1.1, 1.8], paver: [-1.55, 1.55, -2.3, -1.65], roller: [-0.9, 0.9, -1.85, 1.85], sealer: [-1.65, 1.65, -3.1, -2.4] }[m.type];
     const [x0, x1, z0, z1] = [rect[0] * m.wm, rect[1] * m.wm, rect[2], rect[3]];
@@ -1863,6 +2060,10 @@ function drawMinimap() {
   lctx.putImageData(lotData, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(lotImg, X(LX0), Z(LZ0), X(LX1) - X(LX0), Z(LZ1) - Z(LZ0));
+  for (const p of stripes.points) {
+    ctx.fillStyle = p.done ? (p.line.blue ? '#5b95f0' : '#ffffff') : showMissed && blink ? '#ff5a14' : '#6f8794';
+    ctx.fillRect(X(p.line.x) - 0.75, Z(p.z - p.half), 1.5, p.half * 2 * sz + 0.3);
+  }
   ctx.strokeStyle = '#ff6a13'; ctx.lineWidth = 1; ctx.setLineDash([3, 2]);
   ctx.strokeRect(X(LV.x0), Z(LV.z0), X(LV.x1) - X(LV.x0), Z(LV.z1) - Z(LV.z0));
   ctx.setLineDash([]);
@@ -1875,6 +2076,7 @@ function drawMinimap() {
   if (s === 'pave') drawRot(-19.2, 2.5, -Math.PI / 2, 2.4, 6.6, '#f4b400');
   if (s === 'grade') { ctx.fillStyle = '#c9c3b6'; ctx.beginPath(); ctx.arc(X(stonePile.position.x), Z(stonePile.position.z), 2.6 * sx, 0, 7); ctx.fill(); }
   if (s === 'seal') { ctx.fillStyle = '#111'; ctx.fillRect(X(16.6), Z(6.2), 2.6 * sx, 1.2 * sz); }
+  if (s === 'stripe') { ctx.fillStyle = '#f4f4f0'; ctx.fillRect(X(16.5), Z(6.2), 1.4 * sx, 1.2 * sz); }
   for (const p of G.parked) drawRot(p.x, p.z, p.h, p.wid, p.len, '#a88300');
   // player
   const m = G.machine;
@@ -1904,7 +2106,7 @@ function compass(h) {
 }
 function cellUnder(m) {
   if (m.type === 'excavator') { const p = reachWorld(m); return cellAt(p.x, p.z); }
-  const lz = { skid: 1.45, paver: -2.0, roller: 0, sealer: -2.75 }[m.type];
+  const lz = { skid: 1.45, paver: -2.0, roller: 0, sealer: -2.75, striper: GUN_Z }[m.type];
   const p = toWorld(m, 0, lz);
   return cellAt(p.x, p.z);
 }
@@ -1941,6 +2143,10 @@ function updateHUD() {
     else if (m.type === 'roller') read = asph[c] ? `${passes[c] >= PASS_N ? 'Rolled' : 'Needs rolling'} · ${Math.round(140 + temp[c] * 160)}°F` : 'No asphalt';
     else if (m.type === 'sealer') read = seal[c] > 0.5 ? 'Sealed' : asph[c] ? 'Needs sealer' : 'No asphalt';
   }
+  if (m.type === 'striper') {
+    const p = toWorld(m, 0, GUN_Z), l = stripes.nearest(m, p.x, p.z, 1.2, 0.25);
+    read = l ? `${Math.round(Math.abs(p.x - l.x) * IN)} in off the line` : 'No line here';
+  }
   setText(ui.readLabel, m.type === 'excavator' ? 'UNDER BUCKET' : 'UNDER TOOL');
   setText(ui.read, read);
   const [label, sub, disabled, on] = actionLabel(m);
@@ -1958,6 +2164,8 @@ function updateHUD() {
   } else if (m.type === 'skid' && m.load <= 0.01) hint = 'Blade empty. Drive into the stone pile on the west pad to refill.';
   else if (m.type === 'paver' && m.load <= 0.01) hint = 'Hopper empty. Pull the front of the paver up to the back of the asphalt truck.';
   else if (m.type === 'sealer' && m.load <= 0.01) hint = 'Tank empty. Park next to the sealer totes on the east pad.';
+  else if (m.type === 'striper' && m.load <= 0.01) hint = 'Out of paint. Park next to the paint pallet on the east pad.';
+  else if (m.type === 'striper' && !m.toolOn) hint = 'Turn the gun on, then drive along a chalk line.';
   else if (m.type === 'roller' && !m.toolOn) hint = 'Turn vibration on. Passes only count with vibration.';
   else if (m.type === 'paver' && m.toolOn && m.v < -0.1) hint = 'Pavers only lay mat while driving forward.';
   setHint(hint);
@@ -1966,6 +2174,7 @@ function updateHUD() {
 // ---------------------------------------------------------------- progress
 function computeProgress() {
   const st = STAGES[G.stage];
+  if (st.progress) return st.progress();
   let n = 0;
   for (let c = 0; c < NC; c++) if (active[c] && st.done(c)) n++;
   return n / NA;
@@ -1992,6 +2201,7 @@ function showCard(i) {
 const isLastStep = () => !G.job || G.stepIdx >= G.job.steps.length - 1;
 function beginStage(i) {
   G.stage = i;
+  if (STAGES[i].key === 'stripe') stripes.layOut();
   G.reached = false;
   G.q = newGrade(); lastPass.fill(-99);
   G.autoNext = 0;
@@ -2002,11 +2212,16 @@ function beginStage(i) {
   checkpoint(G.stepIdx);
   showCard(i);
 }
+// finish off the last few spots of a step
+function completeStep(st) {
+  for (let c = 0; c < NC; c++) if (active[c] && !st.done(c)) st.fill(c);
+  st.finish?.();
+}
 function nextStage() {
   if (!G.reached) return;
   const st = STAGES[G.stage];
   G.scores[G.stage] ??= stepScore(G.stage);
-  for (let c = 0; c < NC; c++) if (active[c] && !st.done(c)) st.fill(c);
+  completeStep(st);
   lotDirty = true;
   const m = G.machine;
   m.toolOn = false;
@@ -2050,19 +2265,14 @@ function startFinale() {
   const items = [];
   const y = 0.008; // finished blacktop ends up level with the ground around it
   const { x0, x1, z0, z1 } = LV;
-  const W = x1 - x0, D = z1 - z0;
-  const depth = Math.min(5.3, D * 0.36);
-  const nStalls = Math.floor((W - 1) / 2.7);
-  const sx0 = (x0 + x1) / 2 - (nStalls * 2.7) / 2;
-  const rows = [[z0 + 0.3, z0 + 0.3 + depth, -1], [z1 - 0.3 - depth, z1 - 0.3, 1]];
-  for (const [ra, rb, side] of rows) {
-    for (let k = 0; k <= nStalls; k++) {
-      const x = sx0 + k * 2.7;
-      const mat = k <= 1 && side < 0 ? M.paintBlue : M.paint;
-      const l = new THREE.Mesh(new THREE.PlaneGeometry(0.12, rb - ra).rotateX(-Math.PI / 2), mat);
-      l.position.set(x, y, (ra + rb) / 2);
-      items.push(l);
-    }
+  const W = x1 - x0;
+  const { depth, nStalls, sx0, lines } = stallLayout();
+  // the crew only paints the stalls if striping wasn't part of the job
+  const striped = G.job.steps.includes(5);
+  if (!striped) for (const ln of lines) {
+    const l = new THREE.Mesh(new THREE.PlaneGeometry(0.12, ln.z1 - ln.z0).rotateX(-Math.PI / 2), ln.blue ? M.paintBlue : M.paint);
+    l.position.set(ln.x, y, (ln.z0 + ln.z1) / 2);
+    items.push(l);
   }
   const hc = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4).rotateX(-Math.PI / 2), M.paintBlue);
   hc.position.set(sx0 + 1.35, y, z0 + 0.3 + depth / 2); items.push(hc);
@@ -2092,7 +2302,7 @@ function startFinale() {
     cars.push(car);
   });
   G.finale = { t: 0, items, cars, shown: 0 };
-  toast('Lot finished! The striping crew is laying out the stalls. Tap to skip.', 'good', 3.5);
+  toast(striped ? 'Lot finished and open for business! Tap to skip.' : 'Lot finished! The striping crew is laying out the stalls. Tap to skip.', 'good', 3.5);
 }
 function updateFinale(dt) {
   const F = G.finale;
@@ -2115,7 +2325,7 @@ function updateFinale(dt) {
 // 80% quality earns the contract price; perfect work earns 10% more, terrible work 30% less
 const STANDARD = 0.8;
 const payFactor = (q) => (q >= STANDARD ? 1 + 0.1 * (q - STANDARD) / (1 - STANDARD) : 0.7 + 0.3 * q / STANDARD);
-const STEP_LABEL = ['Excavation', 'Stone base', 'Paving', 'Compaction', 'Seal coat'];
+const STEP_LABEL = ['Excavation', 'Stone base', 'Paving', 'Compaction', 'Seal coat', 'Striping'];
 function showResults() {
   G.state = 'results';
   $('toast').classList.remove('show');
@@ -2155,8 +2365,9 @@ function showResults() {
 
 // ---------------------------------------------------------------- career: jobs, equipment, money
 const money = (v) => `${Math.round(v) < 0 ? '−' : ''}$${Math.abs(Math.round(v)).toLocaleString()}`;
-const STAGE_MACHINE = ['excavator', 'skid', 'paver', 'roller', 'sealer'];
+const STAGE_MACHINE = ['excavator', 'skid', 'paver', 'roller', 'sealer', 'striper'];
 const MACHINES = {
+  striper: { name: 'Line striper', price: 3500, what: 'Striping' },
   sealer: { name: 'Sealcoat truck', price: 5500, what: 'Seal coating' },
   roller: { name: 'Double-drum roller', price: 18000, what: 'Rolling' },
   skid: { name: 'Skid steer + box blade', price: 22000, what: 'Stone base' },
@@ -2175,23 +2386,25 @@ const resale = (type, t) => Math.round((tierPrice(type, t) * 0.5) / 100) * 100;
 const upgradeCost = (type, owned) => tierPrice(type, owned + 1) - (owned ? resale(type, owned) : 0);
 // rental cost scales with the size of the lot (bigger lot = more days on rent)
 const rentCost = (type, job) => Math.round((MACHINES[type].price * RENT_RATE * Math.max(0.4, (job ? job.w * job.d : 168) / 168)) / 50) * 50;
-const RATES = [50, 40, 110, 25, 30]; // $ per m2 for each step
+const RATES = [50, 40, 110, 25, 30, 20]; // $ per m2 for each step
 const JOB_TYPES = [
+  { name: 'Striping', steps: [5], minJobs: 0, w: 2, blurb: 'Fresh sealer, no lines. Paint the parking stalls along the chalk layout.' },
   { name: 'Seal coat', steps: [4], minJobs: 0, w: 3, blurb: 'Faded, worn lot. Spray a fresh coat of sealer.' },
+  { name: 'Seal & stripe', steps: [4, 5], minJobs: 0, w: 2.5, blurb: 'Faded, worn lot. Seal it, then paint fresh stall lines.' },
   { name: 'Repave', steps: [2, 3], minJobs: 0, w: 3, blurb: 'Old asphalt is milled off. Lay a new mat on the base and roll it.' },
   { name: 'Repave & seal', steps: [2, 3, 4], minJobs: 0, w: 2.5, blurb: 'New mat on the existing base, rolled and sealed.' },
   { name: 'Base & pave', steps: [1, 2, 3], minJobs: 0, w: 2, blurb: 'Ground is already dug out. Spread stone, pave and roll.' },
   { name: 'New lot', steps: [0, 1, 2, 3], minJobs: 0, w: 1.5, blurb: 'Grass field to finished blacktop.' },
-  { name: 'Full build', steps: [0, 1, 2, 3, 4], minJobs: 0, w: 1.5, blurb: 'The whole job: dig, base, pave, roll and seal.' },
+  { name: 'Full build', steps: [0, 1, 2, 3, 4, 5], minJobs: 0, w: 1.5, blurb: 'The whole job: dig, base, pave, roll, seal and stripe.' },
 ];
 const SIZES = [[10, 6], [12, 8], [14, 8], [17, 10], [20, 12], [24, 14]];
 const CLIENTS = ['Corner Market', 'Lakeside Church', 'Hometown Pizza', 'Oak St Apartments', 'Riverside Library', 'Sunrise Diner',
   'Main St Hardware', 'Tri County Feed', 'Eastside Storage', 'Patel Dental', 'Pine Ridge School', 'Harbor Bait Shop', 'Valley Vet Clinic', 'Gold Star Gym'];
 let C = null;
 const CAREER_KEY = 'blacktop-career-v1';
-function makeJob() {
+function makeJob(fits = () => true) {
   const done = C.jobsDone;
-  const types = JOB_TYPES.filter((t) => t.minJobs <= done);
+  const types = JOB_TYPES.filter((t) => t.minJobs <= done && fits(t));
   let tot = types.reduce((a, t) => a + t.w, 0), r = Math.random() * tot, type = types[0];
   for (const t of types) { if ((r -= t.w) <= 0) { type = t; break; } }
   const maxSize = Math.min(SIZES.length - 1, 2 + Math.floor(done / 1.5));
@@ -2201,18 +2414,17 @@ function makeJob() {
   const pay = Math.round((w * d * rate * complexity * (0.92 + Math.random() * 0.16)) / 50) * 50;
   return { id: C.nextId++, client: CLIENTS[Math.floor(Math.random() * CLIENTS.length)], type: type.name, blurb: type.blurb, steps: type.steps, w, d, pay };
 }
+const isSealOnly = (j) => j.steps.length === 1 && j.steps[0] === 4;
 function refillBoard() {
-  while (C.board.length < 5) C.board.push(makeJob());
-  // keep a mix on the board: at least three jobs that aren't plain seal coating
-  let tries = 0;
-  while (C.board.filter((j) => j.steps.length > 1).length < 3 && tries++ < 40) {
-    const i = C.board.findIndex((j) => j.steps.length === 1);
-    const j = makeJob();
-    if (j.steps.length > 1 && i >= 0) C.board[i] = j;
-  }
-  if (!C.board.some((j) => j.steps.length === 1)) { // always keep a starter seal job available
-    const j = makeJob(); j.type = 'Seal coat'; j.steps = [4]; j.blurb = JOB_TYPES[0].blurb;
-    j.pay = Math.round((j.w * j.d * RATES[4]) / 50) * 50; C.board[C.board.length - 1] = j;
+  // always on offer: a plain seal coat, a job with striping, and at least three multi-step jobs
+  const multi = (j) => j.steps.length > 1;
+  const wants = [[isSealOnly, 1], [(j) => j.steps.includes(5), 1], [multi, 3]];
+  const missing = () => wants.find(([fits, n]) => C.board.filter(fits).length < n);
+  while (C.board.length < 5) C.board.push(makeJob(missing()?.[0]));
+  for (let tries = 0, gap; (gap = missing()) && tries < 10; tries++) {
+    // full board but something's lacking: swap out a job no other rule depends on
+    const spare = C.board.findIndex((j) => wants.every(([fits, n]) => !fits(j) || C.board.filter(fits).length > n));
+    C.board[spare < 0 ? 4 : spare] = makeJob(gap[0]);
   }
   C.board.sort((a, b) => a.pay - b.pay);
 }
@@ -2222,14 +2434,14 @@ function readSave() { try { return JSON.parse(localStorage.getItem(CAREER_KEY) |
 function newCareer() {
   const company = (C || readSave())?.company || defaultCompany();
   // every new career is a fresh leaderboard entry; the old one stays on the board
-  C = { v: 2, cash: START_CASH, owned: {}, jobsDone: 0, earned: 0, day: 1, nextId: 1, board: [], playerId: newPlayerId(), company };
+  C = { v: 3, cash: START_CASH, owned: {}, jobsDone: 0, earned: 0, day: 1, nextId: 1, board: [], playerId: newPlayerId(), company };
   refillBoard();
   saveCareer();
 }
 function loadCareer() {
   C = readSave() || C; // keep the one in memory if the browser blocks storage
   if (!C || !Array.isArray(C.board)) newCareer();
-  else if (C.v !== 2) { C.v = 2; C.board = []; refillBoard(); saveCareer(); } // older saves: refresh the board with the new job mix
+  else if (C.v !== 3) { C.v = 3; C.board = []; refillBoard(); saveCareer(); } // older saves: refresh the board with the new job mix
   C.owned ??= {};
   if (!Array.isArray(C.active?.job?.steps)) delete C.active;
   if (!C.playerId) { C.playerId = newPlayerId(); C.company = C.company || defaultCompany(); saveCareer(); }
@@ -2301,14 +2513,14 @@ function openOffice(tab = officeTab) {
 function stepChips(steps) {
   return steps.map((st) => `<span class="chip">${STAGE_LABEL_SHORT[st]}</span>`).join('');
 }
-const STAGE_LABEL_SHORT = ['Dig', 'Base', 'Pave', 'Roll', 'Seal'];
+const STAGE_LABEL_SHORT = ['Dig', 'Base', 'Pave', 'Roll', 'Seal', 'Stripe'];
 function renderOffice() {
   $('cash').textContent = money(C.cash);
   $('officeSub').textContent = `Day ${C.day} · ${C.jobsDone} job${C.jobsDone === 1 ? '' : 's'} done · ${money(C.earned)} profit so far`;
   for (const b of document.querySelectorAll('#officeTabs button')) b.classList.toggle('on', b.dataset.tab === officeTab && !detailJob);
   const ownedAny = Object.keys(C.owned).length > 0;
   let msg = '';
-  if (!ownedAny && C.jobsDone === 0 && officeTab === 'jobs') msg = `Welcome to the business! You have <b>${money(C.cash)}</b>. Buy a <b>Mk I sealcoat truck</b> (${money(tierPrice('sealer', 1))}) under Equipment, then take a <b>Seal coat</b> job. Bigger jobs are open too: rent the machines you don't own, and the rental comes out of the pay.`;
+  if (!ownedAny && C.jobsDone === 0 && officeTab === 'jobs') msg = `Welcome to the business! You have <b>${money(C.cash)}</b>. Buy a <b>Mk I sealcoat truck</b> (${money(tierPrice('sealer', 1))}) under Equipment, then take a <b>Seal coat</b> job. <b>Striping</b> is another cheap way to start. Bigger jobs are open too: rent the machines you don't own, and the rental comes out of the pay.`;
   $('officeMsg').innerHTML = msg;
   $('officeMsg').classList.toggle('hidden', !msg);
   show('jobsTab', officeTab === 'jobs' && !detailJob);
@@ -2335,7 +2547,7 @@ function renderOffice() {
       const t = C.owned[type] || 0;
       const next = t < 3 ? TIERS[t] : null;
       const cost = next ? upgradeCost(type, t) : 0;
-      const stats = (T) => type === 'excavator' ? `${T.spd}× speed · ${T.cap}× bucket · ${T.dig} m bite` : `${T.spd}× speed · ${T.cap}× load · ${T.wid}× tool width`;
+      const stats = (T) => type === 'excavator' ? `${T.spd}× speed · ${T.cap}× bucket · ${T.dig} m bite` : type === 'striper' ? `${T.spd}× speed · ${T.cap}× paint` : `${T.spd}× speed · ${T.cap}× load · ${T.wid}× tool width`;
       return `<div class="gear-row">
         <div class="gear-info"><b>${M0.name}</b><span>${t ? `Owned: <em>${TIERS[t - 1].label}</em> · ${stats(TIERS[t - 1])}` : `Not owned · rent from ${money(rentCost(type, { w: 10, d: 6 }))} per job (more for big lots)`}</span>
         ${next ? `<span class="next">${next.label}: ${stats(next)}</span>` : '<span class="next">Top of the line</span>'}</div>
@@ -2431,6 +2643,7 @@ function abandonJob() {
 
 // ---------------------------------------------------------------- reset / start
 function resetJob() {
+  stripes.clear();
   resetLot();
   for (const p of G.parked) { scene.remove(p.g); disposeTree(p.g); }
   G.parked = [];
@@ -2460,6 +2673,7 @@ function startJob(saved = null) {
     G.time = saved.time; G.scores = saved.scores ?? {}; G.stepIdx = saved.stepIdx;
     for (const st of job.steps.slice(0, saved.stepIdx)) {
       for (let c = 0; c < NC; c++) if (active[c]) { STAGES[st].fill(c); if (st === 2) temp[c] = saved.heat; }
+      if (STAGES[st].key === 'stripe') { stripes.layOut(); stripes.finish(); }
       G.stage = st;
       parkMachine(spawnMachine(st));
       G.machine = null;
@@ -2577,7 +2791,7 @@ function frame(now) {
         G.reached = true;
         const st = STAGES[G.stage];
         const sc = G.scores[G.stage] = stepScore(G.stage);
-        for (let c = 0; c < NC; c++) if (active[c] && !st.done(c)) st.fill(c);
+        completeStep(st);
         G.progress = 1;
         lotDirty = true;
         Sound.chime();
@@ -2625,4 +2839,4 @@ $('loading').classList.add('hidden');
 requestAnimationFrame(frame);
 
 // debug hook for automated testing
-window.__game = { get C() { return C; }, active, takeJob, openOffice, G, STAGES, cut, base, asph, passes, seal, renderer, scene, Sound, nextStage, doAction, toggleView, input, haul };
+window.__game = { get C() { return C; }, active, takeJob, openOffice, G, STAGES, cut, base, asph, passes, seal, renderer, scene, Sound, stripes, nextStage, doAction, toggleView, input, haul };

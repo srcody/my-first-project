@@ -25,13 +25,14 @@ There is no build step. Drag this folder into Netlify, or connect the repo with 
 
 # Blacktop Lot Builder (game)
 
-A 3D job site simulator in `game/`. You take a parking lot from grass to sealed blacktop and drive every machine yourself:
+A 3D job site simulator in `game/`. You take a parking lot from grass to striped blacktop and drive every machine yourself:
 
 1. **Excavate** with an excavator. Each bite goes straight to 5 in, and you dump the bucket into haul trucks.
 2. **Grade base** with a skid steer and box blade. One pass spreads 3 in of stone, and you refill from the stone pile.
 3. **Pave** with an asphalt paver. Lay the mat from the screed and reload at the asphalt truck.
 4. **Roll** with a double-drum roller. One vibratory pass compacts each spot, and hot asphalt compacts best.
 5. **Seal coat** with a sealer truck. Spray the lot and refill at the totes.
+6. **Stripe** with a ride-on line striper. Drive along the chalk lines to paint the stalls, and refill at the paint pallet. The gun only sprays on a line, and the striper holds the line for you when you let go of the steering.
 
 Every stage takes one pass per spot, and a step finishes on its own once 97% of the lot is done (shown as 100%). Near the end of a step, the spots you missed flash orange on the map. The game credits Asphalt Care Services, LLC, with links to asphaltcareservices.com for real paving work.
 
@@ -39,12 +40,14 @@ Every stage takes one pass per spot, and a step finishes on its own once 97% of 
 
 | Job | Steps |
 | --- | --- |
+| Striping | Stripe |
 | Seal coat | Seal |
+| Seal & stripe | Seal, stripe |
 | Repave | Pave, roll |
 | Repave & seal | Pave, roll, seal |
 | Base & pave | Base, pave, roll |
 | New lot | Dig, base, pave, roll |
-| Full build | Dig, base, pave, roll, seal |
+| Full build | Dig, base, pave, roll, seal, stripe |
 
 Each job needs the machine for every step. You can **buy** it, or **rent** a Mk I for the job. Rent comes out of the job's pay on the invoice. It costs about 14.4% of the machine's price, more for big lots and less for small ones, so you can take any job from day one. Bought machines can be upgraded to Mk II and Mk III, which drive faster, carry more and have wider tools. Upgrades trade in the old machine at half price. Quality sets the final pay: 80% earns the contract price, perfect work earns 10% extra, and a terrible job loses up to 30%. Bigger and more complex jobs show up as you complete more work. Your career saves in the browser, and so does the job you're on: if the page closes, you resume at the start of the step you were doing.
 
@@ -54,6 +57,7 @@ Each job needs the machine for every step. You can **buy** it, or **rent** a Mk 
 | --- | --- |
 | Excavate | Fresh ground in each bite, time |
 | Base, pave, seal | Straight passes, waste, time |
+| Stripe | How close the paint is to the chalk line, time |
 | Roll | Rolling while hot, straight passes, waste, time |
 
 Waste is ground covered twice, or running the tool more than 1 m off the lot, which also uses up material. Time targets assume a Mk I machine, so upgrades make them easier to beat.
