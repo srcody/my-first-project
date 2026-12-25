@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pelican Plunge</title>
+<meta name="claude:search" content="Pelican Plunge is a one-thumb arcade game for phones. Hold to dive a pelican into the sea for fish, let go to fly back up, and dodge boats, storm clouds, sharks and jellyfish. An illustrated coast shifts from dawn to night. Similar to Flappy Bird, helicopter games and other endless runners.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b4f5c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pelican">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="view" aria-label="Game: a pelican flying along the coast"></canvas>
+
+  <header id="hud" hidden>
+    <output id="score">0</output>
+    <button id="pause" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M7 5v14M17 5v14"/></svg></button>
+  </header>
+
+  <section id="start" class="screen">
+    <h1>Pelican Plunge</h1>
+    <div class="foot">
+      <p class="how"><b>Hold</b> to dive. <b>Let go</b> to fly.</p>
+      <p>Every extra fish in one dive is worth more. Surface to bank them.</p>
+      <p class="best" id="startBest"></p>
+      <button id="play" class="big">Play</button>
+    </div>
+  </section>
+
+  <section id="over" class="screen" hidden>
+    <div class="card">
+      <h2 id="why">Splash landing</h2>
+      <p class="total" id="total">0</p>
+      <p id="record"></p>
+      <dl>
+        <div><dt>Fish caught</dt><dd id="fish">0</dd></div>
+        <div><dt>Best dive</dt><dd id="haul">0</dd></div>
+        <div><dt>Best score</dt><dd id="best">0</dd></div>
+      </dl>
+      <button id="again" class="big">Play again</button>
+    </div>
+  </section>
+
+  <section id="paused" class="screen" hidden>
+    <div class="card"><h2>Paused</h2><button id="resume" class="big">Keep flying</button></div>
+  </section>
+
+  <button id="sound" aria-label="Sound" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5V5.5L7.5 9.5z" class="f"/><path class="on" d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/><path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+</main>
+<script type="module" src="game.js"></script>
+</body>
+</html>

@@ -6,3 +6,7 @@ The app is in [`playoffs/`](playoffs/). See [`playoffs/README.md`](playoffs/READ
 
 - Run locally: `cd playoffs && node server.js`, then open http://localhost:8787
 - Deploy: connect this repo to Netlify; `netlify.toml` already sets everything up.
+
+## Pelican Plunge
+
+A separate one-thumb phone game in [`pelican/`](pelican/). It is not part of the published site. See [`pelican/README.md`](pelican/README.md).
